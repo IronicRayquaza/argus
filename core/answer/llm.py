@@ -298,3 +298,35 @@ class CachedLLMClient:
             latency_ms=latency_ms,
             cached=False,
         )
+
+    def ask_freeform(self, prompt: str) -> tuple[str, float, int, int, float]:
+        """Run an uncached live free-text completion using the configured provider."""
+        client = self._get_openai_client()
+        kwargs: dict[str, Any] = {
+            "model": self.model_id,
+            "temperature": 0.0,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if "mistral.ai" in self.base_url.lower():
+            kwargs["extra_body"] = {"random_seed": 42}
+        else:
+            kwargs["seed"] = 42
+        if self.disable_thinking:
+            extra = dict(kwargs.get("extra_body") or {})
+            extra["thinking"] = {"type": "disabled"}
+            kwargs["extra_body"] = extra
+        if self.reasoning_effort:
+            extra = dict(kwargs.get("extra_body") or {})
+            extra["reasoning_effort"] = self.reasoning_effort
+            kwargs["extra_body"] = extra
+
+        t0 = time.perf_counter()
+        completion = self._create_with_retry(client, kwargs)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        raw_resp = (completion.choices[0].message.content or "").strip()
+        usage = completion.usage
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+        cached_tok = int(getattr(usage, "prompt_cache_hit_tokens", 0) or 0)
+        cost_usd = self._compute_cost(p_tok, c_tok, cached_prompt_tokens=cached_tok)
+        return raw_resp, cost_usd, p_tok, c_tok, latency_ms

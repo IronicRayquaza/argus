@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Argus — Graph-Augmented Agreement Review</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">A</span>
+        <div>
+          <h1>Argus</h1>
+          <p class="subtitle">HydraDB + SelfGraph Clause &amp; Definition Graph Review</p>
+        </div>
+      </div>
+      <div class="status-bar" id="status-bar">
+        <span class="pill pill-muted" id="hydradb-pill">Connecting to HydraDB...</span>
+        <span class="pill pill-muted" id="model-pill">Model: -</span>
+      </div>
+    </header>
+
+    <div class="waking-banner hidden" id="waking-banner">
+      Waking up the free-tier demo container and loading HydraDB graph index (up to ~60s on cold start)...
+    </div>
+
+    <main class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <h2>Agreements</h2>
+          <span class="count-badge" id="ag-count">0</span>
+        </div>
+        <div class="agreement-list" id="agreement-list"></div>
+      </aside>
+
+      <section class="content">
+        <div class="agreement-banner" id="agreement-banner">
+          <div>
+            <h2 id="active-title">Select an agreement</h2>
+            <p class="meta-line" id="active-meta"></p>
+          </div>
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-tab="report">Clause Report</button>
+            <button class="tab" data-tab="ask">Ask a Question</button>
+            <button class="tab" data-tab="upload">Upload Agreement</button>
+            <button class="tab" data-tab="benchmark">Definitions &amp; Benchmark</button>
+          </div>
+        </div>
+
+        <section class="panel" id="panel-report">
+          <div class="panel-actions">
+            <div>
+              <h3>17-Point NDA Review</h3>
+              <p class="hint">
+                Seeds via hybrid BM25+ONNX retrieval, then walks <code>USES_TERM</code> /
+                <code>DEFINED_BY</code> / <code>REFERS_TO</code> edges in HydraDB.
+              </p>
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btn-run-cached">Run Report ($0 Cache)</button>
+              <button class="btn btn-secondary" id="btn-run-live">Run Live Analysis</button>
+            </div>
+          </div>
+          <div class="summary-strip hidden" id="report-summary"></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Clause / Hypothesis</th>
+                  <th>Verdict</th>
+                  <th>Ret + Graph</th>
+                  <th>Graph Paths</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="report-tbody">
+                <tr>
+                  <td colspan="5" class="empty-cell">
+                    Click "Run Report ($0 Cache)" to inspect cached verdicts and live HydraDB paths.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel hidden" id="panel-ask">
+          <h3>Ask a Question</h3>
+          <p class="hint">
+            Free-text question grounded via hybrid retrieval + HydraDB graph walk.
+          </p>
+          <div class="chips" id="question-chips">
+            <button class="chip" type="button">
+              Can Receiving Party share Confidential Information with employees and advisors?
+            </button>
+            <button class="chip" type="button">
+              Does Receiving Party have to notify Disclosing Party upon compelled disclosure?
+            </button>
+            <button class="chip" type="button">
+              What happens to Confidential Information upon termination of the Agreement?
+            </button>
+          </div>
+          <form id="ask-form" class="ask-form">
+            <textarea
+              id="ask-input"
+              rows="3"
+              placeholder="Ask anything about the selected agreement..."
+              required
+            ></textarea>
+            <div class="ask-controls">
+              <label class="checkbox-label">
+                <input type="checkbox" id="ask-live" checked />
+                Use Live LLM if configured (falls back to $0 extractive passages otherwise)
+              </label>
+              <button class="btn btn-primary" type="submit">Ask Argus</button>
+            </div>
+          </form>
+          <div id="ask-output" class="ask-output hidden"></div>
+        </section>
+
+        <section class="panel hidden" id="panel-upload">
+          <h3>Upload or Paste Agreement</h3>
+          <p class="hint">
+            Supports plain text or EDGAR HTML (up to 512 KB). Parsed locally and bulk-ingested into
+            HydraDB in real time.
+          </p>
+          <form id="upload-form" class="upload-form">
+            <label>
+              Agreement Title
+              <input id="upload-title" type="text" placeholder="e.g. Acme / Beta Mutual NDA" />
+            </label>
+            <label>
+              Optional File (.txt, .html, .htm)
+              <input id="upload-file" type="file" accept=".txt,.html,.htm,.md" />
+            </label>
+            <label>
+              Agreement Text or HTML
+              <textarea
+                id="upload-text"
+                rows="10"
+                placeholder="Paste NDA or merger agreement text here..."
+              ></textarea>
+            </label>
+            <div class="btn-group">
+              <button class="btn btn-primary" type="submit">Parse &amp; Ingest into HydraDB</button>
+              <button class="btn btn-secondary" type="button" id="btn-fill-sample">
+                Load Sample NDA Text
+              </button>
+            </div>
+          </form>
+          <div id="upload-status" class="status-note hidden"></div>
+        </section>
+
+        <section class="panel hidden" id="panel-benchmark">
+          <div class="subgrid">
+            <div class="card">
+              <div class="card-head">
+                <h3>Definition Explorer</h3>
+                <input
+                  id="def-filter"
+                  type="search"
+                  placeholder="Filter defined terms..."
+                  class="search-input"
+                />
+              </div>
+              <div class="def-split">
+                <div class="def-list" id="def-list"></div>
+                <div class="def-detail" id="def-detail">
+                  <p class="hint">Select a defined term to inspect its definition and clause usages.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Benchmark Results &amp; Live Parity</h3>
+                  <p class="hint" id="bench-subtitle">Loading committed results JSON...</p>
+                </div>
+                <button class="btn btn-secondary" id="btn-verify-parity" type="button">
+                  Run /api/verify Parity Check
+                </button>
+              </div>
+              <div id="verify-output" class="status-note hidden"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>System</th>
+                      <th>N</th>
+                      <th>Accuracy</th>
+                      <th>Macro-F1</th>
+                      <th>Evid. Recall</th>
+                      <th>Tokens</th>
+                      <th>Ours vs Base (95% CI)</th>
+                      <th>McNemar p</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bench-tbody"></tbody>
+                </table>
+              </div>
+              <h4 class="subhead">Sample Predictions (Wins &amp; Misses)</h4>
+              <div class="samples-grid" id="bench-samples"></div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>
+        Public hackathon prototype — do not upload confidential agreements; third-party LLM free
+        tiers may log prompts.
+      </span>
+    </footer>
+
+    <script src="/static/app.js" type="module"></script>
+  </body>
+</html>
