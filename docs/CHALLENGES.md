@@ -34,6 +34,15 @@ Running log of engineering challenges encountered while building **Argus** and h
 - **Problem:** Even after anti-hub filtering and balanced `REFERS_TO` ranking (which lifted MAUD `dev200` evidence recall from `0.5317` to `0.6364`), `ours` trailed `hybrid` on MAUD accuracy (`40.0%` vs `46.0%` on `n=50`, `openai/gpt-oss-20b`), failing the pre-registered `+5.0` Hour-12 kill gate due to cryptic ABA shorthand question strings and distracting adjacent clauses on `abridged` rows. Additionally, NDAs frequently use single-level numbering (`1. Definitions.`, `Clause 2`) rather than two-level `1.1` numbering.
 - **Fix:** Executed the pre-registered Hour-12 pivot to **ContractNLI** (`benchmark/contract_nli.py`), reusing the exact same `core/` pipeline, and generalized `core/parser/agreement_parser.py` with a single-level header fallback (only triggered when `< 5` two-level headers exist) plus `Clause`/`Paragraph` cross-references.
 
+## 9. Live `/api/verify` Parity Catch on Hypothesis Query Formulation
+- **Problem:** When first wiring `tests/test_app.py::test_live_hydradb_parity_and_ui_served`, live `GET /api/verify` returned HTTP `500` (`0/5` passage-ID matches) against `benchmark/results/cnli_dev200_n30_ours.json`. Inspecting the mismatch showed `benchmark/contract_nli.py` queries the retriever with raw `ex.hypothesis` while `app/service.py` initially passed the wrapped LLM question (`"Does the NDA entail this hypothesis (...)? Hypothesis: ..."`).
+- **Fix:** Updated `app/service.py` (`run_report` and `verify_parity`) to pass `hyp["hypothesis"]` to retrieval and `format_hypothesis_question(...)` to `build_prompt(...)`. Live HydraDB parity immediately rose to `5/5` (`matched: 5, checked: 5`) and cached `$0` report lookups matched exact prompt SHA-256 keys.
+
+## 10. Packaging HydraDB `0.5.0` + FastAPI Inside Render's 512 MB Free-Plan Limit
+- **Problem:** Deploying on Render's free tier requires running both `graph-node` (HydraDB `0.5.0`) and Python/FastAPI/ONNX inside a single `512 MB` container whose ephemeral disk is wiped on every restart.
+- **Fix:** Built `deploy/Dockerfile` on `ghcr.io/hydra-db/hydradb:0.5.0` (`Ubuntu 24.04`, Python `3.12`), pre-warmed `minishlab/potion-base-8M` into `/argus/.cache/fastembed` during Docker build, set `OMP_NUM_THREADS=1` and `MALLOC_ARENA_MAX=2`, bundled 5 public ContractNLI dev NDAs (`app/bundled_samples.json`), and launched a single `uvicorn` worker after `/readyz` succeeds in `deploy/start.sh`. Measured under `docker stats --memory=512m --cpus=1`: **`194.1 MiB / 512 MiB` (`37.91%`), `0.89%` CPU** with 5 library NDAs + 1 live upload + Q&A active.
+
+
 
 
 
