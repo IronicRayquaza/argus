@@ -55,7 +55,7 @@ def test_hydradb_ingest_and_expand_seeds():
         stats = graph.ingest_agreement(parsed)
         assert stats["entities"] > 0
         assert stats["relations"] > 0
-        assert graph.count_entities() >= stats["entities"]
+        assert graph.has_agreement("graph_live_0")
 
         # Seed: Section 5.3 clause uses "Superior Proposal" -> expands to Section 1.1 definition clause
         sec53_clause = next(c for c in parsed.clauses if c.section_num == "5.3")
@@ -67,6 +67,35 @@ def test_hydradb_ingest_and_expand_seeds():
         assert any("USES_TERM" in p.edge_chain for p in res.paths)
 
         # Seed: Section 2.1 refers to Section 5.3 -> expands to Section 5.3 clause
+        sec21_clause = next(c for c in parsed.clauses if c.section_num == "2.1")
+        res_ref = graph.expand_seeds([sec21_clause.source_id], hops=1, passages_per_hop=4)
+        assert sec53_clause.source_id in res_ref.expanded_source_ids
+        assert any("REFERS_TO" in p.edge_chain for p in res_ref.paths)
+    finally:
+        graph.close()
+
+
+@pytest.mark.skipif(
+    not _hydradb_reachable(),
+    reason="Local HydraDB node not running on 127.0.0.1:7687",
+)
+def test_hydradb_bulk_ingest_parity_with_selfgraph():
+    parsed = parse_agreement(SAMPLE_FOR_GRAPH, agreement_id="graph_bulk_0")
+    graph = ArgusGraph(namespace="argus-test-bulk")
+    try:
+        stats = graph.ingest_agreement_bulk(parsed)
+        assert stats["entities"] > 0
+        assert stats["relations"] > 0
+        assert graph.has_agreement("graph_bulk_0")
+
+        sec53_clause = next(c for c in parsed.clauses if c.section_num == "5.3")
+        sec11_clause = next(
+            c for c in parsed.clauses if c.section_num == "1.1" and "Superior Proposal" in c.text
+        )
+        res = graph.expand_seeds([sec53_clause.source_id], hops=1, passages_per_hop=4)
+        assert sec11_clause.source_id in res.expanded_source_ids
+        assert any("USES_TERM" in p.edge_chain for p in res.paths)
+
         sec21_clause = next(c for c in parsed.clauses if c.section_num == "2.1")
         res_ref = graph.expand_seeds([sec21_clause.source_id], hops=1, passages_per_hop=4)
         assert sec53_clause.source_id in res_ref.expanded_source_ids

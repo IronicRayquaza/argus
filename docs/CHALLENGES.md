@@ -17,3 +17,13 @@ Running log of engineering challenges encountered while building **Argus** and h
 ## 4. MAUD EDGAR Contract Formatting Artifacts
 - **Problem:** Raw MAUD `.txt` merger agreements contain UTF-8 BOM (`\ufeff`), smart/curly quotes (`“` `”` `‘` `’`), inline page numbers, and multi-page Tables of Contents listing every Article/Section title before the body begins. Naive regexes either match TOC lines as empty sections or miss defined terms wrapped in curly quotes.
 - **Fix:** Normalize BOM and smart quotes before scanning, detect and skip the Table of Contents block before segmenting body sections, and handle optional parentheticals (e.g. `"Term" (or "Terms") means`) in generic definition extraction.
+
+## 5. HydraDB `AllVertexScan` on String `sid` & Bulk Corpus Ingest Speed
+- **Problem:** Filtering Cypher queries on string `c.sid IN $seed_sids` triggered `AllVertexScan` (`full_scan: true`) in HydraDB `0.5.0` as the graph grew, and running `SelfGraph.insert.facts()` across multiple entity/relation batches took `28.14s` on `contract_0.txt` (`712` entities, `3,021` relations) while growing memory to `1.93 GiB` due to per-batch `_SgEntityKey`/`Evidence` resolution overhead. Also, HydraDB `UNWIND` rejects literal constants (`'Entity'`, `true`) inside `SET` (`UNWIND vertex SET values must read fields from the row map`).
+- **Fix:** Switched all traversal queries in `core/graph/cypher.py` to seek on HydraDB's indexed integer surrogate key `n.id` (`_sk(ns, sid)`) instead of string `n.sid`, kept `insert.facts(..., resolver="exact", contradiction="off")` for live single-agreement parity, and added `ingest_agreement_bulk()` using `UNWIND` row maps matching the exact `:Entity`/`:RELATES` schema. Corpus ingestion dropped from `28.14s/contract` to `~1.9s/contract` (`152` contracts / `109,688` entities / `407,423` relations ingested in `297.6s`).
+
+## 6. Local CPU Embedding Bottleneck & Render 512 MB RAM Constraint
+- **Problem:** `BAAI/bge-small-en-v1.5` via `fastembed` at default `batch_size=256` spiked to `5.2 GB` RAM and took `~160s` for a single contract (`460` clauses), and even `batch_size=16, threads=8` took `8.40s` per `32` clauses (`~120s/contract`), which would blow past Render's `512 MB` RAM limit on live uploads.
+- **Fix:** Switched `LocalEmbedder` to `minishlab/potion-base-8M` (`30 MB` footprint, `dim=256`, `0.09s` for all `460` clauses of `contract_0.txt` on CPU — ~1,700x faster and well inside Render's `512 MB` RAM cap), and keyed embedding `.npy` cache files by `{model_slug}__{agreement_id}.npy`.
+
+

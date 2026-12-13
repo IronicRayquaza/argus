@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from dataclasses import dataclass, field
@@ -16,9 +17,12 @@ from selfgraph import (
 from core.parser.models import ParsedAgreement
 
 from .cypher import (
+    CYPHER_BULK_CREATE_RELATIONS,
+    CYPHER_BULK_MERGE_ENTITIES,
     CYPHER_CLAUSE_REFERS_TO,
     CYPHER_CLAUSE_USES_TERM,
     CYPHER_COUNT_ENTITIES,
+    CYPHER_HAS_ENTITY,
     CYPHER_SECTION_CONTAINS,
     CYPHER_TERM_DEFINED_BY,
     CYPHER_TERM_USAGES,
@@ -43,6 +47,12 @@ class GraphExpansionResult:
     expanded_source_ids: list[str] = field(default_factory=list)
     paths: list[GraphPath] = field(default_factory=list)
     elapsed_ms: float = 0.0
+
+
+def _sk(ns: str, sid: str) -> int:
+    """Derive SelfGraph's non-negative integer surrogate key for HydraDB indexed seeks."""
+    digest = hashlib.blake2b(f"{ns}\x00{sid}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big") >> 1
 
 
 def clause_eid(source_id: str) -> str:
@@ -139,7 +149,6 @@ def build_agreement_extraction(parsed: ParsedAgreement) -> Extraction:
         t_eid = term_eid(term.term_id)
         term_eid_by_tid[term.term_id] = t_eid
         aliases = list(dict.fromkeys([term.name, *term.aliases]))
-        # Include preamble party alias expansion if defined term matches a party role
         if term.name in parsed.party_aliases:
             party_full = parsed.party_aliases[term.name]
             if party_full not in aliases:
@@ -223,23 +232,33 @@ class ArgusGraph:
             return 0
         return int(res.rows[0].get("cnt", 0))
 
+    def has_agreement(self, agreement_id: str) -> bool:
+        """Check whether an Agreement node exists in O(1) via indexed id seek."""
+        iid = _sk(self.namespace, agreement_eid(agreement_id))
+        res = self._graph.run_cypher(
+            CYPHER_HAS_ENTITY,
+            {"iid": iid, "ns": self.namespace},
+        )
+        return bool(res.rows)
+
     def ingest_agreement(
         self,
         parsed: ParsedAgreement,
         entity_batch_size: int = 400,
         relation_batch_size: int = 500,
     ) -> dict[str, int]:
-        """Ingest parsed entities and relations into HydraDB via SelfGraph insert.facts."""
+        """Ingest via native SelfGraph insert.facts (used for live upload & parity)."""
         extraction = build_agreement_extraction(parsed)
         entities = extraction.entities
         relations = extraction.relations
 
-        # Insert entities in bounded batches first so relation endpoint checks pass cleanly.
         for i in range(0, len(entities), entity_batch_size):
             batch_ent = entities[i : i + entity_batch_size]
             self._graph.insert.facts(
                 Extraction(entities=batch_ent, relations=[]),
                 source_id=f"{parsed.agreement_id}::entities::{i}",
+                resolver="exact",
+                contradiction="off",
             )
 
         for i in range(0, len(relations), relation_batch_size):
@@ -247,9 +266,64 @@ class ArgusGraph:
             self._graph.insert.facts(
                 Extraction(entities=[], relations=batch_rel),
                 source_id=f"{parsed.agreement_id}::relations::{i}",
+                resolver="exact",
+                contradiction="off",
             )
 
         return {"entities": len(entities), "relations": len(relations)}
+
+    def ingest_agreement_bulk(
+        self,
+        parsed: ParsedAgreement,
+        batch_size: int = 500,
+    ) -> dict[str, int]:
+        """High-throughput UNWIND ingest writing SelfGraph's exact :Entity/:RELATES schema."""
+        extraction = build_agreement_extraction(parsed)
+        ns = self.namespace
+
+        ent_rows = []
+        for ent in extraction.entities:
+            sid = ent.id or entity_id(ent.type, ent.name)
+            ent_rows.append(
+                {
+                    "id": _sk(ns, sid),
+                    "sid": sid,
+                    "ns": ns,
+                    "label": "Entity",
+                    "type": ent.type,
+                    "name": ent.name,
+                }
+            )
+
+        rel_rows = []
+        for rel in extraction.relations:
+            fa = rel.from_entity
+            tb = rel.to_entity
+            rel_rows.append(
+                {
+                    "f": _sk(ns, fa),
+                    "t": _sk(ns, tb),
+                    "fa": fa,
+                    "tb": tb,
+                    "id": _sk(ns, f"{fa}|{rel.type}|{tb}"),
+                    "ns": ns,
+                    "etype": rel.type,
+                    "is_current": True,
+                }
+            )
+
+        for i in range(0, len(ent_rows), batch_size):
+            self._graph.run_cypher(
+                CYPHER_BULK_MERGE_ENTITIES,
+                {"rows": ent_rows[i : i + batch_size]},
+            )
+        for i in range(0, len(rel_rows), batch_size):
+            self._graph.run_cypher(
+                CYPHER_BULK_CREATE_RELATIONS,
+                {"rows": rel_rows[i : i + batch_size]},
+            )
+
+        return {"entities": len(ent_rows), "relations": len(rel_rows)}
 
     def expand_seeds(
         self,
@@ -257,7 +331,7 @@ class ArgusGraph:
         hops: int = 1,
         passages_per_hop: int = 4,
     ) -> GraphExpansionResult:
-        """Run anchored Cypher expansion from seed clauses across definitions & cross-refs."""
+        """Run anchored indexed-ID Cypher expansion across definitions & cross-refs."""
         if not seed_source_ids or hops <= 0 or passages_per_hop <= 0:
             return GraphExpansionResult()
 
@@ -266,31 +340,32 @@ class ArgusGraph:
         frontier: list[str] = list(dict.fromkeys(seed_source_ids))
         expanded_ids: list[str] = []
         paths: list[GraphPath] = []
+        ns = self.namespace
 
         for hop_idx in range(1, hops + 1):
             if not frontier:
                 break
-            frontier_eids = [clause_eid(sid) for sid in frontier]
+            frontier_iids = [_sk(ns, clause_eid(sid)) for sid in frontier]
             added_this_hop: list[str] = []
 
             # 1) Clause -[:USES_TERM]-> DefinedTerm <-[:DEFINES]- DefiningClause
             uses_rows = self._graph.run_cypher(
                 CYPHER_CLAUSE_USES_TERM,
-                {"seed_sids": frontier_eids, "ns": self.namespace},
+                {"seed_iids": frontier_iids, "ns": ns},
             ).rows
 
-            term_to_seed: dict[str, tuple[str, str]] = {}
-            term_sids: list[str] = []
+            term_to_seed: dict[int, tuple[str, str]] = {}
+            term_iids: list[int] = []
             for row in uses_rows:
-                t_sid = row["term_sid"]
-                if t_sid not in term_to_seed:
-                    term_to_seed[t_sid] = (row["src_name"], row["term_name"])
-                    term_sids.append(t_sid)
+                t_iid = int(row["term_iid"])
+                if t_iid not in term_to_seed:
+                    term_to_seed[t_iid] = (row["src_name"], row["term_name"])
+                    term_iids.append(t_iid)
 
-            if term_sids:
+            if term_iids:
                 def_rows = self._graph.run_cypher(
                     CYPHER_TERM_DEFINED_BY,
-                    {"term_sids": term_sids, "ns": self.namespace},
+                    {"term_iids": term_iids, "ns": ns},
                 ).rows
                 for row in def_rows:
                     if len(added_this_hop) >= passages_per_hop:
@@ -298,7 +373,7 @@ class ArgusGraph:
                     target_sid = row["def_name"]
                     if target_sid in seen_clauses:
                         continue
-                    seed_sid, term_name = term_to_seed[row["term_sid"]]
+                    seed_sid, term_name = term_to_seed[int(row["term_iid"])]
                     seen_clauses.add(target_sid)
                     added_this_hop.append(target_sid)
                     expanded_ids.append(target_sid)
@@ -317,35 +392,34 @@ class ArgusGraph:
             if len(added_this_hop) < passages_per_hop:
                 ref_rows = self._graph.run_cypher(
                     CYPHER_CLAUSE_REFERS_TO,
-                    {"seed_sids": frontier_eids, "ns": self.namespace},
+                    {"seed_iids": frontier_iids, "ns": ns},
                 ).rows
-                sec_to_seed: dict[str, tuple[str, str]] = {}
-                sec_sids: list[str] = []
+                sec_to_seed: dict[int, tuple[str, str]] = {}
+                sec_iids: list[int] = []
                 for row in ref_rows:
-                    s_sid = row["sec_sid"]
-                    if s_sid not in sec_to_seed:
-                        sec_to_seed[s_sid] = (row["src_name"], row["sec_name"])
-                        sec_sids.append(s_sid)
+                    s_iid = int(row["sec_iid"])
+                    if s_iid not in sec_to_seed:
+                        sec_to_seed[s_iid] = (row["src_name"], row["sec_name"])
+                        sec_iids.append(s_iid)
 
-                if sec_sids:
+                if sec_iids:
                     cont_rows = self._graph.run_cypher(
                         CYPHER_SECTION_CONTAINS,
-                        {"sec_sids": sec_sids, "ns": self.namespace},
+                        {"sec_iids": sec_iids, "ns": ns},
                     ).rows
-                    # Sort deterministically by clause_name so lead clause (::c0) comes first
                     cont_rows = sorted(cont_rows, key=lambda r: str(r.get("clause_name", "")))
-                    seen_target_secs: set[str] = set()
+                    seen_target_secs: set[int] = set()
                     for row in cont_rows:
                         if len(added_this_hop) >= passages_per_hop:
                             break
-                        s_sid = row["sec_sid"]
-                        if s_sid in seen_target_secs:
+                        s_iid = int(row["sec_iid"])
+                        if s_iid in seen_target_secs:
                             continue
                         target_sid = row["clause_name"]
                         if target_sid in seen_clauses:
                             continue
-                        seen_target_secs.add(s_sid)
-                        seed_sid, sec_name = sec_to_seed[s_sid]
+                        seen_target_secs.add(s_iid)
+                        seed_sid, sec_name = sec_to_seed[s_iid]
                         seen_clauses.add(target_sid)
                         added_this_hop.append(target_sid)
                         expanded_ids.append(target_sid)
@@ -373,6 +447,6 @@ class ArgusGraph:
         """Return clause source_ids that use the given agreement-scoped defined term_id."""
         res = self._graph.run_cypher(
             CYPHER_TERM_USAGES,
-            {"term_sid": term_eid(term_id), "ns": self.namespace},
+            {"term_iid": _sk(self.namespace, term_eid(term_id)), "ns": self.namespace},
         )
         return sorted({str(r["clause_name"]) for r in res.rows if r.get("clause_name")})

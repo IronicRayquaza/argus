@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
@@ -34,7 +35,7 @@ def _l2_normalize(arr: np.ndarray) -> np.ndarray:
 class LocalEmbedder:
     """CPU ONNX local embedder backed by fastembed (no PyTorch dependency)."""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5") -> None:
+    def __init__(self, model_name: str = "minishlab/potion-base-8M") -> None:
         self.model_name = model_name
         self._model = None
 
@@ -48,7 +49,7 @@ class LocalEmbedder:
     def embed_passages(self, texts: Sequence[str]) -> np.ndarray:
         """Encode passages in batches into L2-normalized float32 embeddings."""
         if not texts:
-            return np.zeros((0, 384), dtype=np.float32)
+            return np.zeros((0, 256), dtype=np.float32)
         model = self._get_model()
         vecs = np.vstack([np.asarray(v, dtype=np.float32) for v in model.embed(list(texts))])
         return _l2_normalize(vecs)
@@ -63,22 +64,29 @@ class LocalEmbedder:
         return _l2_normalize(np.asarray(vec, dtype=np.float32))
 
 
+def _model_slug(embedder: EmbedderProtocol) -> str:
+    name = getattr(embedder, "model_name", "custom")
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("_") or "model"
+
+
 def embed_agreement_clauses(
     parsed: ParsedAgreement,
     embedder: EmbedderProtocol,
     cache_dir: Path | None = None,
 ) -> np.ndarray:
-    """Embed all clauses of an agreement, reading/writing {agreement_id}.npy when cached."""
+    """Embed all clauses of an agreement, caching by model slug + agreement_id."""
+    cache_path: Path | None = None
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        npy_path = cache_dir / f"{parsed.agreement_id}.npy"
-        if npy_path.exists():
-            cached = np.load(npy_path)
+        slug = _model_slug(embedder)
+        cache_path = cache_dir / f"{slug}__{parsed.agreement_id}.npy"
+        if cache_path.exists():
+            cached = np.load(cache_path)
             if cached.shape[0] == len(parsed.clauses):
                 return cached.astype(np.float32)
 
     texts = [c.text for c in parsed.clauses]
     matrix = embedder.embed_passages(texts)
-    if cache_dir is not None:
-        np.save(cache_dir / f"{parsed.agreement_id}.npy", matrix)
+    if cache_path is not None:
+        np.save(cache_path, matrix)
     return matrix
