@@ -1,0 +1,467 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import statistics
+import subprocess
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+from core.answer import CachedLLMClient, build_prompt
+from core.graph import ArgusGraph
+from core.parser import ParsedAgreement, parse_agreement
+from core.retrieve import AgreementIndex, LocalEmbedder, RetrievalOutput
+
+from .dataset import compute_evidence_recall
+
+DEFAULT_CNLI_DIR = Path(
+    os.environ.get(
+        "CONTRACTNLI_DATA_DIR",
+        r"D:\argus-data\contract-nli\extracted\contract-nli",
+    )
+)
+CNLI_PARSED_CACHE_DIR = Path("benchmark/cache/cnli_parsed")
+CNLI_EMBED_CACHE_DIR = Path("benchmark/cache/embeddings")
+CNLI_DEV_SLICE_PATH = Path("benchmark/cnli_dev_slice_200.json")
+CNLI_DEV_RUNS_LOG = Path("benchmark/results/cnli_dev_runs.jsonl")
+CNLI_CHOICES = ["Entailment", "Contradiction", "NotMentioned"]
+
+
+@dataclass(slots=True)
+class ContractNLIExample:
+    """Single ContractNLI hypothesis-document evaluation example."""
+
+    example_id: str
+    doc_id: str
+    hypothesis_id: str
+    question: str
+    hypothesis: str
+    choices: list[str]
+    gold_answer: str
+    gold_text: str
+
+
+def _load_dotenv(path: Path = Path(".env")) -> None:
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+def _git_commit() -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
+    return ordered[idx]
+
+
+def _load_split_json(data_dir: Path, split: str) -> dict:
+    return json.loads((data_dir / f"{split}.json").read_text(encoding="utf-8"))
+
+
+def _extract_gold_text(doc: dict, span_indices: list[int]) -> str:
+    text = doc["text"]
+    spans = doc.get("spans", [])
+    parts = [text[spans[i][0] : spans[i][1]] for i in span_indices if 0 <= i < len(spans)]
+    return "\n".join(parts)
+
+
+def _doc_to_examples(doc: dict, labels: dict) -> list[ContractNLIExample]:
+    doc_id = str(doc["id"])
+    annotations = doc["annotation_sets"][0]["annotations"]
+    out: list[ContractNLIExample] = []
+    for hid in sorted(annotations):
+        ann = annotations[hid]
+        hyp = labels[hid]["hypothesis"].strip()
+        short_desc = labels[hid].get("short_description", hid).strip()
+        out.append(
+            ContractNLIExample(
+                example_id=f"cnli_{doc_id}__{hid}",
+                doc_id=doc_id,
+                hypothesis_id=hid,
+                question=f"Does the NDA entail this hypothesis ({short_desc})? Hypothesis: {hyp}",
+                hypothesis=hyp,
+                choices=list(CNLI_CHOICES),
+                gold_answer=str(ann["choice"]).strip(),
+                gold_text=_extract_gold_text(doc, ann.get("spans", [])),
+            )
+        )
+    return out
+
+
+def build_cnli_dev_slice(
+    data_dir: Path = DEFAULT_CNLI_DIR,
+    out_path: Path = CNLI_DEV_SLICE_PATH,
+    seed: int = 42,
+    target_size: int = 200,
+) -> list[str]:
+    """Create a deterministic stratified 200-example slice from ContractNLI dev.json."""
+    rng = random.Random(seed)
+    data = _load_split_json(data_dir, "dev")
+    labels = data["labels"]
+    strata: dict[tuple[str, str], list[str]] = defaultdict(list)
+
+    for doc in data["documents"]:
+        for ex in _doc_to_examples(doc, labels):
+            strata[(ex.gold_answer, ex.hypothesis_id)].append(ex.example_id)
+
+    total = sum(len(v) for v in strata.values())
+    selected: list[str] = []
+    remainders: list[tuple[float, tuple[str, str], list[str]]] = []
+
+    for key in sorted(strata):
+        ids = sorted(strata[key])
+        rng.shuffle(ids)
+        exact_quota = (len(ids) / total) * target_size
+        take = int(exact_quota)
+        selected.extend(ids[:take])
+        remainders.append((exact_quota - take, key, ids[take:]))
+
+    remainders.sort(key=lambda item: item[0], reverse=True)
+    needed = target_size - len(selected)
+    for _, _, pool in remainders:
+        if needed <= 0:
+            break
+        if pool:
+            selected.append(pool[0])
+            needed -= 1
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "seed": seed,
+        "target_size": target_size,
+        "count": len(selected),
+        "example_ids": selected,
+    }
+    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return selected
+
+
+def load_cnli_examples(
+    data_dir: Path = DEFAULT_CNLI_DIR,
+    split: str = "dev200",
+    slice_path: Path = CNLI_DEV_SLICE_PATH,
+) -> tuple[dict[str, dict], list[ContractNLIExample]]:
+    """Load ContractNLI documents and examples for dev200, dev, or test."""
+    raw_split = "dev" if split == "dev200" else split
+    data = _load_split_json(data_dir, raw_split)
+    labels = data["labels"]
+    docs_by_id = {str(doc["id"]): doc for doc in data["documents"]}
+    all_examples: list[ContractNLIExample] = []
+    for doc in data["documents"]:
+        all_examples.extend(_doc_to_examples(doc, labels))
+
+    if split != "dev200":
+        return docs_by_id, all_examples
+
+    if not slice_path.exists():
+        build_cnli_dev_slice(data_dir=data_dir, out_path=slice_path)
+    payload = json.loads(slice_path.read_text(encoding="utf-8"))
+    order_map = {eid: idx for idx, eid in enumerate(payload["example_ids"])}
+    filtered = [ex for ex in all_examples if ex.example_id in order_map]
+    filtered.sort(key=lambda ex: order_map[ex.example_id])
+    return docs_by_id, filtered
+
+
+def _load_or_parse_nda(doc: dict) -> ParsedAgreement:
+    CNLI_PARSED_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    ag_id = f"cnli_{doc['id']}"
+    cache_path = CNLI_PARSED_CACHE_DIR / f"{ag_id}.json"
+    if cache_path.exists():
+        return ParsedAgreement.from_dict(json.loads(cache_path.read_text(encoding="utf-8")))
+    parsed = parse_agreement(doc["text"], agreement_id=ag_id)
+    cache_path.write_text(json.dumps(parsed.to_dict()), encoding="utf-8")
+    return parsed
+
+
+def run_build_graph(data_dir: Path, split: str, namespace: str) -> None:
+    """Parse ContractNLI NDAs and bulk-ingest them into HydraDB."""
+    raw_split = "dev" if split == "dev200" else split
+    data = _load_split_json(data_dir, raw_split)
+    docs = data["documents"]
+    graph = ArgusGraph(namespace=namespace)
+    total_entities = 0
+    total_relations = 0
+    t0 = time.perf_counter()
+    try:
+        for idx, doc in enumerate(docs, 1):
+            parsed = _load_or_parse_nda(doc)
+            stats = graph.ingest_agreement_bulk(parsed)
+            total_entities += stats["entities"]
+            total_relations += stats["relations"]
+            if idx % 20 == 0 or idx == len(docs):
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"[cnli-graph:{raw_split}] {idx}/{len(docs)} ingested ({elapsed:.1f}s) "
+                    f"| entities={total_entities}, relations={total_relations}",
+                    flush=True,
+                )
+    finally:
+        graph.close()
+
+
+def _retrieve_for_example(
+    system: str,
+    ex: ContractNLIExample,
+    index: AgreementIndex,
+    graph: ArgusGraph | None,
+    top_k: int,
+    alpha: float,
+    hops: int,
+    passages_per_hop: int,
+    token_budget: int,
+) -> RetrievalOutput:
+    query = ex.hypothesis
+    if system == "vector":
+        return index.retrieve_vector(query, top_k=top_k, token_budget=token_budget)
+    if system == "hybrid":
+        return index.retrieve_hybrid(query, top_k=top_k, alpha=alpha, token_budget=token_budget)
+    if system == "graph_off":
+        return index.retrieve_graph_off(
+            query, top_k=top_k, alpha=alpha, token_budget=token_budget
+        )
+    if system == "same_budget":
+        return index.retrieve_same_budget(
+            query,
+            top_k=top_k,
+            alpha=alpha,
+            extra_count=passages_per_hop,
+            token_budget=token_budget,
+        )
+    if system == "ours":
+        if graph is None:
+            raise RuntimeError("ArgusGraph is required for system='ours'")
+        return index.retrieve_ours(
+            query,
+            graph=graph,
+            top_k=top_k,
+            alpha=alpha,
+            hops=hops,
+            passages_per_hop=passages_per_hop,
+            token_budget=token_budget,
+        )
+    raise ValueError(f"Unknown system: {system}")
+
+
+def compute_macro_f1(y_true: list[str], y_pred: list[str | None]) -> tuple[float, float]:
+    """Compute 3-class Macro-F1 and NotMentioned F1."""
+    f1s: dict[str, float] = {}
+    for cls in CNLI_CHOICES:
+        tp = sum(1 for yt, yp in zip(y_true, y_pred, strict=True) if yt == cls and yp == cls)
+        fp = sum(1 for yt, yp in zip(y_true, y_pred, strict=True) if yt != cls and yp == cls)
+        fn = sum(1 for yt, yp in zip(y_true, y_pred, strict=True) if yt == cls and yp != cls)
+        denom = 2 * tp + fp + fn
+        f1s[cls] = (2 * tp / denom) if denom > 0 else 0.0
+    macro = sum(f1s.values()) / len(CNLI_CHOICES)
+    return macro, f1s["NotMentioned"]
+
+
+def run_eval(args: argparse.Namespace) -> None:
+    """Evaluate a system on ContractNLI dev200 / dev / test."""
+    _load_dotenv()
+    data_dir = Path(args.data_dir)
+    docs_by_id, examples = load_cnli_examples(data_dir=data_dir, split=args.split)
+    if args.limit > 0:
+        examples = examples[: args.limit]
+
+    embedder = LocalEmbedder()
+    doc_ids = sorted({ex.doc_id for ex in examples})
+    indexes: dict[str, AgreementIndex] = {}
+    t_idx = time.perf_counter()
+    for did in doc_ids:
+        parsed = _load_or_parse_nda(docs_by_id[did])
+        indexes[did] = AgreementIndex(parsed, embedder=embedder, cache_dir=CNLI_EMBED_CACHE_DIR)
+    print(
+        f"Prepared {len(indexes)} ContractNLI indexes ({len(examples)} examples) "
+        f"in {time.perf_counter() - t_idx:.2f}s"
+    )
+
+    graph = ArgusGraph(namespace=args.namespace) if args.system == "ours" else None
+    llm = None if args.retrieval_only else CachedLLMClient()
+
+    recalls: list[float] = []
+    retrieval_times: list[float] = []
+    graph_times: list[float] = []
+    llm_times: list[float] = []
+    passage_counts: list[int] = []
+    token_counts: list[int] = []
+    y_true: list[str] = []
+    y_pred: list[str | None] = []
+    costs: list[float] = []
+    in_tokens: list[int] = []
+    out_tokens: list[int] = []
+    pending_llm: list[tuple[ContractNLIExample, str, list[str]]] = []
+
+    try:
+        for ex in examples:
+            ret = _retrieve_for_example(
+                system=args.system,
+                ex=ex,
+                index=indexes[ex.doc_id],
+                graph=graph,
+                top_k=args.top_k,
+                alpha=args.alpha,
+                hops=args.hops,
+                passages_per_hop=args.passages_per_hop,
+                token_budget=args.token_budget,
+            )
+            if ex.gold_text:
+                recalls.append(compute_evidence_recall(ex.gold_text, ret.passages))
+            retrieval_times.append(ret.retrieval_ms)
+            graph_times.append(ret.graph_ms)
+            passage_counts.append(len(ret.passages))
+            token_counts.append(ret.total_tokens)
+
+            if llm is not None:
+                prompt = build_prompt(ex.question, ex.choices, ret.passages)
+                assert ex.example_id not in prompt
+                pending_llm.append((ex, prompt, [p.source_id for p in ret.passages]))
+    finally:
+        if graph is not None:
+            graph.close()
+
+    unparsed_count = 0
+    if llm is not None and pending_llm:
+        done_count = 0
+        total_count = len(pending_llm)
+        t_eval = time.perf_counter()
+
+        def _call_one(item: tuple[ContractNLIExample, str, list[str]]):
+            ex_item, prompt_text, pids = item
+            return ex_item, llm.complete(
+                prompt_text,
+                choices=ex_item.choices,
+                passage_ids=pids,
+                live=args.live,
+            )
+
+        workers = max(1, args.workers) if args.live else 1
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for ex_item, resp in pool.map(_call_one, pending_llm):
+                done_count += 1
+                if resp.answer is None:
+                    unparsed_count += 1
+                y_true.append(ex_item.gold_answer)
+                y_pred.append(resp.answer)
+                costs.append(resp.cost_usd)
+                in_tokens.append(resp.prompt_tokens)
+                out_tokens.append(resp.completion_tokens)
+                llm_times.append(resp.latency_ms)
+                step = 10 if total_count <= 100 else 25
+                if done_count % step == 0 or done_count == total_count:
+                    acc_so_far = sum(
+                        1 for yt, yp in zip(y_true, y_pred, strict=True) if yt == yp
+                    ) / len(y_true)
+                    print(
+                        f"[cnli:{args.system}] {done_count}/{total_count} "
+                        f"acc={acc_so_far:.3f} unparsed={unparsed_count} "
+                        f"({time.perf_counter() - t_eval:.1f}s)",
+                        flush=True,
+                    )
+
+    split_label = f"{args.split}_n{len(examples)}" if args.limit > 0 else args.split
+    summary: dict[str, object] = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "commit": _git_commit(),
+        "benchmark": "ContractNLI",
+        "split": split_label,
+        "system": args.system,
+        "retrieval_only": args.retrieval_only,
+        "n": len(examples),
+        "config": {
+            "top_k": args.top_k,
+            "alpha": args.alpha,
+            "hops": args.hops,
+            "passages_per_hop": args.passages_per_hop,
+            "token_budget": args.token_budget,
+        },
+        "evidence_recall_mean": round(statistics.mean(recalls), 4) if recalls else 0.0,
+        "mean_passages": round(statistics.mean(passage_counts), 2),
+        "mean_context_tokens": round(statistics.mean(token_counts), 1),
+        "retrieval_ms_p50": round(_percentile(retrieval_times, 50), 2),
+        "retrieval_ms_p95": round(_percentile(retrieval_times, 95), 2),
+        "graph_ms_p50": round(_percentile(graph_times, 50), 2),
+        "graph_ms_p95": round(_percentile(graph_times, 95), 2),
+    }
+
+    if not args.retrieval_only and y_true:
+        acc = sum(1 for yt, yp in zip(y_true, y_pred, strict=True) if yt == yp) / len(y_true)
+        macro_f1, not_mentioned_f1 = compute_macro_f1(y_true, y_pred)
+        summary["model_id"] = llm.model_id if llm else ""
+        summary["accuracy"] = round(acc, 4)
+        summary["macro_f1"] = round(macro_f1, 4)
+        summary["not_mentioned_f1"] = round(not_mentioned_f1, 4)
+        summary["unparsed_count"] = unparsed_count
+        summary["cost_per_q_usd"] = round(statistics.mean(costs), 6)
+        summary["total_cost_usd"] = round(sum(costs), 4)
+        summary["mean_prompt_tokens"] = round(statistics.mean(in_tokens), 1)
+        summary["mean_completion_tokens"] = round(statistics.mean(out_tokens), 1)
+        summary["llm_ms_p50"] = round(_percentile(llm_times, 50), 2)
+        summary["llm_ms_p95"] = round(_percentile(llm_times, 95), 2)
+
+        CNLI_DEV_RUNS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with CNLI_DEV_RUNS_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(summary) + "\n")
+
+    print(json.dumps(summary, indent=2))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Argus ContractNLI benchmark runner")
+    parser.add_argument("--data-dir", default=str(DEFAULT_CNLI_DIR))
+    parser.add_argument("--namespace", default="argus-cnli")
+    parser.add_argument("--build-slice", action="store_true")
+    parser.add_argument("--build-graph", action="store_true")
+    parser.add_argument("--eval", action="store_true")
+    parser.add_argument("--split", choices=["dev200", "dev", "test"], default="dev200")
+    parser.add_argument(
+        "--system",
+        choices=["vector", "hybrid", "graph_off", "same_budget", "ours"],
+        default="ours",
+    )
+    parser.add_argument("--retrieval-only", action="store_true")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--top-k", type=int, default=2)
+    parser.add_argument("--alpha", type=float, default=0.5)
+    parser.add_argument("--hops", type=int, default=1)
+    parser.add_argument("--passages-per-hop", type=int, default=2)
+    parser.add_argument("--token-budget", type=int, default=4000)
+    parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--limit", type=int, default=0)
+
+    args = parser.parse_args()
+    data_dir = Path(args.data_dir)
+    if args.build_slice:
+        ids = build_cnli_dev_slice(data_dir=data_dir, out_path=CNLI_DEV_SLICE_PATH)
+        print(f"Wrote {len(ids)} stratified ContractNLI dev IDs to {CNLI_DEV_SLICE_PATH}")
+    if args.build_graph:
+        run_build_graph(data_dir=data_dir, split=args.split, namespace=args.namespace)
+    if args.eval:
+        run_eval(args)
+
+
+if __name__ == "__main__":
+    main()

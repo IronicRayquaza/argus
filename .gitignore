@@ -28,6 +28,7 @@ data/
 benchmark/data/
 benchmark/cache/embeddings/
 benchmark/cache/parsed/
+benchmark/cache/cnli_parsed/
 .hydradb/
 
 # OS & editors

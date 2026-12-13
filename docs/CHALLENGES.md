@@ -30,5 +30,10 @@ Running log of engineering challenges encountered while building **Argus** and h
 - **Problem:** In `MAUD_dev.csv`, `id` is a question/spec identifier (`144` unique IDs across `6,753` rows) rather than a unique row key, and `10` multi-label questions encode binary `subquestion` + `label` (`0`/`1`) rows while storing raw comma-joined combinations (up to `74` unique strings) in `answer`.
 - **Fix:** Keyed `dev_slice_200.json` by deterministic CSV row index (`dev_{idx}`), and aligned `benchmark/dataset.py` to use `["No", "Yes"]` + `label` (`1`/`0`) for rows with `subquestion != "<NONE>"`, reserving `answer` for the `82` single-choice `<NONE>` questions.
 
+## 8. Hour-12 Kill-Check Pivot to ContractNLI & Generic NDA Parsing
+- **Problem:** Even after anti-hub filtering and balanced `REFERS_TO` ranking (which lifted MAUD `dev200` evidence recall from `0.5317` to `0.6364`), `ours` trailed `hybrid` on MAUD accuracy (`40.0%` vs `46.0%` on `n=50`, `openai/gpt-oss-20b`), failing the pre-registered `+5.0` Hour-12 kill gate due to cryptic ABA shorthand question strings and distracting adjacent clauses on `abridged` rows. Additionally, NDAs frequently use single-level numbering (`1. Definitions.`, `Clause 2`) rather than two-level `1.1` numbering.
+- **Fix:** Executed the pre-registered Hour-12 pivot to **ContractNLI** (`benchmark/contract_nli.py`), reusing the exact same `core/` pipeline, and generalized `core/parser/agreement_parser.py` with a single-level header fallback (only triggered when `< 5` two-level headers exist) plus `Clause`/`Paragraph` cross-references.
+
+
 
 

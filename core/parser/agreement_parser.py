@@ -112,6 +112,12 @@ _NUMBERED_HEADER_RE = re.compile(
     r"(?:^|\n|\s{2,})(?P<num>\d+\.\d+)\.?\s+(?P<rest>[A-Z][^\n]{2,120})"
 )
 
+# Single-level NDA headers like "1. Definitions.", "Section 2. Obligations.", "Clause 3. Term."
+_SINGLE_LEVEL_HEADER_RE = re.compile(
+    r"(?:^|\n)\s*(?:(?:Section|SECTION|Clause|CLAUSE|Article|ARTICLE|Paragraph|PARAGRAPH)\s+)?"
+    r"(?P<num>\d{1,2})\.\s+(?P<rest>[A-Z][^\n]{2,120})"
+)
+
 # Explicit definitions: "Term" means / shall mean / has the meaning / is defined in / refers to.
 _EXPLICIT_DEF_RE = re.compile(
     r'"(?P<term>[A-Z0-9][^"\n]{1,80}?)"'
@@ -154,9 +160,11 @@ _PARTY_ALIAS_RE = re.compile(
     r'Merger[ \t]+Sub|Merger[ \t]+Subsidiary|Sub|Buyer|Seller|Target)"[ \t]*\)'
 )
 
-# Cross-references to Sections and Articles inside clause text.
+# Cross-references to Sections, Clauses, Paragraphs, and Articles inside clause text.
 _SECTION_REF_RE = re.compile(
-    r'\bSections?\s+(?P<nums>\d+(?:\.\d+)*(?:\([a-zA-Z0-9]+\))*(?:\s*(?:,|and|or|through|to)\s*\d+(?:\.\d+)*(?:\([a-zA-Z0-9]+\))*)*)',
+    r"\b(?:Sections?|Clauses?|Paragraphs?)\s+"
+    r"(?P<nums>\d+(?:\.\d+)*(?:\([a-zA-Z0-9]+\))*"
+    r"(?:\s*(?:,|and|or|through|to)\s*\d+(?:\.\d+)*(?:\([a-zA-Z0-9]+\))*)*)",
     re.IGNORECASE,
 )
 _ARTICLE_REF_RE = re.compile(
@@ -316,7 +324,24 @@ def _segment_sections(text: str, agreement_id: str) -> list[Section]:
             num = m.group("num")
             rest = m.group("rest")
             abs_start = m.start() + (len(m.group(0)) - len(m.group(0).lstrip()))
-            if _is_valid_section_header(text, num, rest, abs_start) and abs_start not in seen_spans:
+            if (
+                _is_valid_section_header(text, num, rest, abs_start)
+                and abs_start not in seen_spans
+            ):
+                seen_spans.add(abs_start)
+                title = rest.split(".")[0].strip()[:120]
+                raw_headers.append((abs_start, num, title))
+
+    # Fallback for single-level NDA numbering ("1. Definitions", "Section 2. Confidentiality")
+    if len(raw_headers) < 5:
+        for m in _SINGLE_LEVEL_HEADER_RE.finditer(text):
+            num = m.group("num")
+            rest = m.group("rest")
+            abs_start = m.start() + (len(m.group(0)) - len(m.group(0).lstrip()))
+            if (
+                _is_valid_section_header(text, num, rest, abs_start)
+                and abs_start not in seen_spans
+            ):
                 seen_spans.add(abs_start)
                 title = rest.split(".")[0].strip()[:120]
                 raw_headers.append((abs_start, num, title))

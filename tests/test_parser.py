@@ -116,3 +116,31 @@ The Company shall not solicit any proposal except a Superior Proposal.
     assert "Superior Proposal" in by_name
     assert by_name["Superior Proposal"].definition_kind == "section_pointer"
 
+
+def test_single_level_nda_sections_and_clause_refs():
+    nda_doc = """MUTUAL NON-DISCLOSURE AGREEMENT
+
+1. Definitions.
+"Confidential Information" means any non-public technical or business information disclosed by Disclosing Party.
+
+2. Obligations.
+Receiving Party shall protect Confidential Information and comply with the exceptions in Section 1 and Clause 3.
+
+3. Exceptions.
+Confidential Information does not include information already in the public domain.
+"""
+    parsed = parse_agreement(nda_doc, agreement_id="nda_0")
+    sec_nums = [s.section_num for s in parsed.sections]
+    assert "1" in sec_nums
+    assert "2" in sec_nums
+    assert "3" in sec_nums
+
+    sec2 = [c for c in parsed.clauses if c.section_num == "2"]
+    assert sec2
+    refs = {r for c in sec2 for r in c.cross_references}
+    assert "1" in refs
+    assert "3" in refs
+    used = {t for c in sec2 for t in c.defined_terms_used}
+    assert "nda_0::term:confidential_information" in used
+
+

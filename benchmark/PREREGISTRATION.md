@@ -78,3 +78,13 @@ Only the following bounded grid is evaluated on the 200-question dev slice; each
 2. **Generic Parser Only:** `core/parser/` uses only generic legal structure rules (`"X" means`, `shall mean`, `has the meaning`, inline `(the "X")`, `Section N.N`, `Article IV`). No MAUD-question-specific rules, keywords, or few-shot examples from dev/test are permitted.
 3. **Automated Leak Check:** `make eval` asserts that no gold excerpt text or gold answer metadata leaks into retrieval prompts unless organically retrieved from the full agreement text.
 4. **Full Reproducibility:** Every LLM prompt/response is cached in `benchmark/cache/llm/`, and `make verify` asserts every number in `README.md` and the live product matches `benchmark/results/*.json`.
+
+## 7. Hour-12 Kill-Check Amendment (Pivot to ContractNLI)
+
+- **Observed MAUD Dev Results:** Under pre-registered settings before the Hour-12 gate, `ours` trailed `hybrid` on accuracy across two models (`openai/gpt-oss-120b` `n=13`: `38.5%` vs `46.2%`; `openai/gpt-oss-20b` `n=50`: `40.0%` vs `46.0%`), failing the `+5.0` accuracy-point kill gate.
+- **Pre-Registered Fallback Activated:** As specified in Section 1, we pivot the identical `core/parser`, `core/graph`, `core/retrieve`, and `core/answer` pipeline to **ContractNLI** (Koreeda & Manning, EMNLP 2021, CC BY 4.0):
+  - Splits: `train` (`423` NDAs / `7,191` pairs), `dev` (`61` NDAs / `1,037` pairs, using a stratified `dev200` slice `seed=42`), `test` (`123` NDAs / `2,091` pairs).
+  - Choices: `["Entailment", "Contradiction", "NotMentioned"]`.
+  - Metrics: Exact-match accuracy, 3-class Macro-F1, `NotMentioned` F1 (abstention), and Evidence Recall against gold spans.
+  - Pre-registered NDA grid: `top_k in {2, 3, 4}`, `hybrid_alpha in {0.3, 0.5, 0.7}`, `graph_hops in {1, 2}`, `passages_per_hop in {2, 3}`.
+
