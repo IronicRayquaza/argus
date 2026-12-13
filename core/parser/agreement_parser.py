@@ -112,7 +112,7 @@ _NUMBERED_HEADER_RE = re.compile(
     r"(?:^|\n|\s{2,})(?P<num>\d+\.\d+)\.?\s+(?P<rest>[A-Z][^\n]{2,120})"
 )
 
-# Explicit definition patterns: "Term" means / shall mean / has the meaning / is defined in / refers to.
+# Explicit definitions: "Term" means / shall mean / has the meaning / is defined in / refers to.
 _EXPLICIT_DEF_RE = re.compile(
     r'"(?P<term>[A-Z0-9][^"\n]{1,80}?)"'
     r'(?:\s*\((?P<paren>[^)\n]{1,60})\))?'
@@ -141,12 +141,17 @@ _DEF_TABLE_PTR_RE = re.compile(
 
 # Preamble party alias: Cisco Systems, Inc., a California corporation ("Parent")
 _PARTY_ALIAS_RE = re.compile(
-    r'(?:^|[,;\n][ \t]*|\b(?:by\s+and\s+among|BY\s+AND\s+AMONG|among|AMONG|and|AND|between|BETWEEN)\s+)'
-    r'(?P<entity>(?:(?!(?:\b(?:by|BY|and|AND|among|AMONG|between|BETWEEN|of|OF)\b\s+))[A-Z0-9][A-Za-z0-9.,&\'\-]*[ \t]+){0,7}?'
-    r'[A-Za-z0-9.,&\'\-]*[ \t]*'
-    r'(?:Inc\.|INC\.|Corp\.|CORP\.|Corporation|CORPORATION|LLC|L\.P\.|LP|Ltd\.|LTD\.|Limited|LIMITED|PLC|plc|N\.V\.|S\.A\.|AG|GmbH|Co\.|CO\.|Company|COMPANY|Group|GROUP|Holdings|HOLDINGS))'
-    r'[ \t]*,?[ \t]*(?:(?:a|an)[ \t]+[^()\n]{0,140}?)?'
-    r'\([ \t]*(?:the[ \t]+)?"(?P<alias>Company|Parent|Purchaser|Merger[ \t]+Sub|Merger[ \t]+Subsidiary|Sub|Buyer|Seller|Target)"[ \t]*\)'
+    r"(?:^|[,;\n][ \t]*|\b(?:by\s+and\s+among|BY\s+AND\s+AMONG|"
+    r"among|AMONG|and|AND|between|BETWEEN)\s+)"
+    r"(?P<entity>(?:(?!(?:\b(?:by|BY|and|AND|among|AMONG|between|BETWEEN|of|OF)\b\s+))"
+    r"[A-Z0-9][A-Za-z0-9.,&'\-]*[ \t]+){0,7}?"
+    r"[A-Za-z0-9.,&'\-]*[ \t]*"
+    r"(?:Inc\.|INC\.|Corp\.|CORP\.|Corporation|CORPORATION|LLC|L\.P\.|LP|Ltd\.|LTD\.|"
+    r"Limited|LIMITED|PLC|plc|N\.V\.|S\.A\.|AG|GmbH|Co\.|CO\.|Company|COMPANY|"
+    r"Group|GROUP|Holdings|HOLDINGS))"
+    r"[ \t]*,?[ \t]*(?:(?:a|an)[ \t]+[^()\n]{0,140}?)?"
+    r'\([ \t]*(?:the[ \t]+)?"(?P<alias>Company|Parent|Purchaser|'
+    r'Merger[ \t]+Sub|Merger[ \t]+Subsidiary|Sub|Buyer|Seller|Target)"[ \t]*\)'
 )
 
 # Cross-references to Sections and Articles inside clause text.
@@ -160,7 +165,10 @@ _ARTICLE_REF_RE = re.compile(
 )
 
 # Boundary inside dense single-line Definitions sections before `"NextTerm" means`.
-_INLINE_DEF_SPLIT_RE = re.compile(r'(?<=[.;])\s+(?="[A-Z0-9][^"\n]{1,75}"\s+(?:(?:shall\s+)?means?|is\s+defined|has\s+the\s+meaning))')
+_INLINE_DEF_SPLIT_RE = re.compile(
+    r'(?<=[.;])\s+(?="[A-Z0-9][^"\n]{1,75}"\s+'
+    r'(?:(?:shall\s+)?means?|is\s+defined|has\s+the\s+meaning))'
+)
 
 
 def _normalize_text(raw: str) -> str:
@@ -190,7 +198,7 @@ def _extract_title(text: str, fallback: str) -> str:
 
 
 def _is_toc_context(text: str, pos: int) -> bool:
-    """Heuristic check: TOC entries typically end soon with a page number followed by another Section/ARTICLE."""
+    """Heuristic check: TOC entries typically end with a page number before another section."""
     snippet = text[pos : pos + 160]
     # e.g. "Section 1.1 The Offer 2 Section 1.2" or "1.1 The Offer .... 2\n"
     if re.search(r"\s+\d{1,3}\s+(?:Section|SECTION|ARTICLE|Article|\d+\.\d+)\b", snippet):
@@ -213,7 +221,7 @@ def _strip_toc(text: str) -> str:
     after_toc = text[m_toc.end() :]
     candidates: list[int] = []
 
-    # Candidate 0: Opening party paragraph right after TOC (e.g. "This AGREEMENT AND PLAN OF MERGER... among ...")
+    # Candidate 0: Opening party paragraph right after TOC
     party_intro_re = re.compile(
         r"(?:This\s+(?:AMENDED\s+AND\s+RESTATED\s+)?AGREEMENT\s+AND\s+PLAN\s+OF\s+MERGER|"
         r"AGREEMENT\s+AND\s+PLAN\s+OF\s+MERGER,\s+dated\s+as\s+of)"
@@ -236,7 +244,7 @@ def _strip_toc(text: str) -> str:
     for m in body_start_re.finditer(after_toc[:80000]):
         pos = m.start()
         if not _is_toc_context(after_toc, pos):
-            # Also confirm this isn't inside the last few lines of TOC (check next 300 chars have >100 chars of prose without 3+ page numbers)
+            # Confirm prose follows instead of dense TOC page numbers
             window = after_toc[pos : pos + 350]
             page_num_hits = len(re.findall(r"\b\d{1,3}\s+(?:Section|ARTICLE)\b", window))
             if page_num_hits <= 1:
@@ -519,7 +527,8 @@ def _extract_defined_terms(
         for m in _EXPLICIT_DEF_RE.finditer(text):
             term_name = m.group("term")
             verb = m.group("verb").lower()
-            kind = "section_pointer" if ("defined in" in verb or "meaning" in verb) else "explicit_means"
+            is_ptr = "defined in" in verb or "meaning" in verb
+            kind = "section_pointer" if is_ptr else "explicit_means"
             extra_aliases: list[str] = []
             paren = m.group("paren")
             if paren:
@@ -539,7 +548,7 @@ def _extract_defined_terms(
         for m in _DEF_TABLE_PTR_RE.finditer(text):
             _register(m.group("term"), clause, "section_pointer")
 
-    # Attach party aliases onto matching defined terms even if registered before preamble alias check
+    # Attach party aliases onto matching defined terms
     for term_key, entity_name in party_aliases.items():
         norm = _normalize_term_name(term_key)
         if norm in best_by_norm:
