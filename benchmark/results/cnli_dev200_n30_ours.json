@@ -1,0 +1,545 @@
+{
+  "summary": {
+    "timestamp": "2026-12-13T11:43:41Z",
+    "commit": "23b59fc",
+    "benchmark": "ContractNLI",
+    "split": "dev200_n30",
+    "system": "ours",
+    "retrieval_only": false,
+    "n": 30,
+    "config": {
+      "top_k": 2,
+      "alpha": 0.5,
+      "hops": 1,
+      "passages_per_hop": 2,
+      "token_budget": 4000
+    },
+    "evidence_recall_mean": 0.8379,
+    "mean_passages": 3.1,
+    "mean_context_tokens": 550.0,
+    "retrieval_ms_p50": 0.48,
+    "retrieval_ms_p95": 0.81,
+    "graph_ms_p50": 19.83,
+    "graph_ms_p95": 60.57,
+    "model_id": "openai/gpt-oss-20b",
+    "accuracy": 0.6667,
+    "macro_f1": 0.5176,
+    "not_mentioned_f1": 0.0,
+    "unparsed_count": 0,
+    "cost_per_q_usd": 0.00012,
+    "total_cost_usd": 0.0036,
+    "mean_prompt_tokens": 795.0,
+    "mean_completion_tokens": 133.8,
+    "llm_ms_p50": 0.0,
+    "llm_ms_p95": 0.0
+  },
+  "predictions": [
+    {
+      "example_id": "cnli_563__nda-1",
+      "doc_id": "563",
+      "hypothesis_id": "nda-1",
+      "gold_answer": "Contradiction",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_563::sec:9::c0",
+        "cnli_563::sec:10::c0",
+        "cnli_563::sec:2::c0",
+        "cnli_563::sec:0::c1"
+      ],
+      "graph_paths": [
+        "cnli_563::sec:9::c0 -> USES_TERM(recipient) -> cnli_563::sec:2::c0",
+        "cnli_563::sec:9::c0 -> USES_TERM(confidential information) -> cnli_563::sec:0::c1"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_54__nda-17",
+      "doc_id": "54",
+      "hypothesis_id": "nda-17",
+      "gold_answer": "Contradiction",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_54::sec:7::c0",
+        "cnli_54::sec:3::c0"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 0.5
+    },
+    {
+      "example_id": "cnli_405__nda-2",
+      "doc_id": "405",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_405::sec:0::c2",
+        "cnli_405::sec:0::c1",
+        "cnli_405::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_405::sec:0::c2 -> USES_TERM(possible transaction) -> cnli_405::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_398__nda-2",
+      "doc_id": "398",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_398::sec:2.02::c1",
+        "cnli_398::sec:2.02::c0",
+        "cnli_398::sec:0::c1",
+        "cnli_398::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_398::sec:2.02::c1 -> USES_TERM(asset sale agreement) -> cnli_398::sec:0::c1",
+        "cnli_398::sec:2.02::c1 -> USES_TERM(parent) -> cnli_398::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_563__nda-2",
+      "doc_id": "563",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_563::sec:3::c0",
+        "cnli_563::sec:8::c0",
+        "cnli_563::sec:0::c1",
+        "cnli_563::sec:2::c0"
+      ],
+      "graph_paths": [
+        "cnli_563::sec:3::c0 -> USES_TERM(confidential information) -> cnli_563::sec:0::c1",
+        "cnli_563::sec:3::c0 -> USES_TERM(recipient) -> cnli_563::sec:2::c0"
+      ],
+      "evidence_recall": 0.5059
+    },
+    {
+      "example_id": "cnli_488__nda-2",
+      "doc_id": "488",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_488::sec:3::c0",
+        "cnli_488::sec:2::c0"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 0.6364
+    },
+    {
+      "example_id": "cnli_27__nda-2",
+      "doc_id": "27",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_27::sec:1::c0",
+        "cnli_27::sec:2::c1",
+        "cnli_27::sec:0::c1",
+        "cnli_27::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_27::sec:1::c0 -> USES_TERM(commercial) -> cnli_27::sec:0::c1",
+        "cnli_27::sec:1::c0 -> USES_TERM(producer) -> cnli_27::sec:0::c0"
+      ],
+      "evidence_recall": 0.5439
+    },
+    {
+      "example_id": "cnli_586__nda-2",
+      "doc_id": "586",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_586::sec:3::c2",
+        "cnli_586::sec:3::c0",
+        "cnli_586::sec:2::c1",
+        "cnli_586::sec:1::c0"
+      ],
+      "graph_paths": [
+        "cnli_586::sec:3::c2 -> USES_TERM(evaluation material) -> cnli_586::sec:2::c1",
+        "cnli_586::sec:3::c0 -> USES_TERM(transaction) -> cnli_586::sec:1::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_79__nda-2",
+      "doc_id": "79",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_79::sec:1::c0",
+        "cnli_79::sec:2::c0",
+        "cnli_79::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_79::sec:1::c0 -> USES_TERM(cif) -> cnli_79::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_575__nda-2",
+      "doc_id": "575",
+      "hypothesis_id": "nda-2",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_575::sec:4::c0",
+        "cnli_575::sec:1::c0",
+        "cnli_575::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_575::sec:4::c0 -> USES_TERM(receiving party) -> cnli_575::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_152__nda-20",
+      "doc_id": "152",
+      "hypothesis_id": "nda-20",
+      "gold_answer": "Contradiction",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_152::sec:3::c0",
+        "cnli_152::sec:1::c0"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 0.24
+    },
+    {
+      "example_id": "cnli_440__nda-20",
+      "doc_id": "440",
+      "hypothesis_id": "nda-20",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_440::sec:6::c0",
+        "cnli_440::sec:3::c0",
+        "cnli_440::sec:0::c0",
+        "cnli_440::sec:4::c0"
+      ],
+      "graph_paths": [
+        "cnli_440::sec:3::c0 -> USES_TERM(agreement) -> cnli_440::sec:0::c0",
+        "cnli_440::sec:3::c0 -> REFERS_TO(Sec 4) -> cnli_440::sec:4::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_17__nda-7",
+      "doc_id": "17",
+      "hypothesis_id": "nda-7",
+      "gold_answer": "Contradiction",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_17::sec:3::c5",
+        "cnli_17::sec:5::c0"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 0.2812
+    },
+    {
+      "example_id": "cnli_79__nda-7",
+      "doc_id": "79",
+      "hypothesis_id": "nda-7",
+      "gold_answer": "Contradiction",
+      "pred_answer": "Contradiction",
+      "correct": true,
+      "passage_ids": [
+        "cnli_79::sec:1::c0",
+        "cnli_79::sec:2::c0",
+        "cnli_79::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_79::sec:1::c0 -> USES_TERM(cif) -> cnli_79::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_15__nda-1",
+      "doc_id": "15",
+      "hypothesis_id": "nda-1",
+      "gold_answer": "Entailment",
+      "pred_answer": "Contradiction",
+      "correct": false,
+      "passage_ids": [
+        "cnli_15::sec:3::c1",
+        "cnli_15::sec:2::c0"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_13__nda-1",
+      "doc_id": "13",
+      "hypothesis_id": "nda-1",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_13::sec:9::c0",
+        "cnli_13::sec:8::c0",
+        "cnli_13::sec:0::c6",
+        "cnli_13::sec:0::c4"
+      ],
+      "graph_paths": [
+        "cnli_13::sec:9::c0 -> USES_TERM(disclosing party) -> cnli_13::sec:0::c6",
+        "cnli_13::sec:9::c0 -> USES_TERM(agreement) -> cnli_13::sec:0::c4"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_482__nda-1",
+      "doc_id": "482",
+      "hypothesis_id": "nda-1",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_482::sec:3::c0",
+        "cnli_482::sec:0::c1"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_610__nda-10",
+      "doc_id": "610",
+      "hypothesis_id": "nda-10",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_610::sec:2::c0",
+        "cnli_610::sec:6::c0",
+        "cnli_610::sec:1::c1",
+        "cnli_610::sec:3::c0"
+      ],
+      "graph_paths": [
+        "cnli_610::sec:2::c0 -> USES_TERM(confidential information) -> cnli_610::sec:1::c1",
+        "cnli_610::sec:2::c0 -> REFERS_TO(Sec 3) -> cnli_610::sec:3::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_75__nda-10",
+      "doc_id": "75",
+      "hypothesis_id": "nda-10",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_75::sec:6::c0",
+        "cnli_75::sec:1::c0",
+        "cnli_75::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_75::sec:1::c0 -> USES_TERM(development) -> cnli_75::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_45__nda-10",
+      "doc_id": "45",
+      "hypothesis_id": "nda-10",
+      "gold_answer": "Entailment",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_45::sec:3::c0",
+        "cnli_45::sec:0::c2"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 0.5
+    },
+    {
+      "example_id": "cnli_35__nda-10",
+      "doc_id": "35",
+      "hypothesis_id": "nda-10",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_35::sec:4.7::c0",
+        "cnli_35::sec:2.4::c0",
+        "cnli_35::sec:2.3::c0",
+        "cnli_35::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_35::sec:4.7::c0 -> USES_TERM(signature date) -> cnli_35::sec:2.3::c0",
+        "cnli_35::sec:4.7::c0 -> USES_TERM(disclosing party) -> cnli_35::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_586__nda-10",
+      "doc_id": "586",
+      "hypothesis_id": "nda-10",
+      "gold_answer": "Entailment",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_586::sec:2::c2",
+        "cnli_586::sec:9::c2",
+        "cnli_586::sec:1::c0",
+        "cnli_586::sec:6::c0"
+      ],
+      "graph_paths": [
+        "cnli_586::sec:9::c2 -> USES_TERM(transaction) -> cnli_586::sec:1::c0",
+        "cnli_586::sec:2::c2 -> REFERS_TO(Sec 6) -> cnli_586::sec:6::c0"
+      ],
+      "evidence_recall": 0.431
+    },
+    {
+      "example_id": "cnli_440__nda-11",
+      "doc_id": "440",
+      "hypothesis_id": "nda-11",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_440::sec:5::c0",
+        "cnli_440::sec:4::c0",
+        "cnli_440::sec:3::c0",
+        "cnli_440::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_440::sec:5::c0 -> USES_TERM(receiving party) -> cnli_440::sec:3::c0",
+        "cnli_440::sec:4::c0 -> USES_TERM(agreement) -> cnli_440::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_15__nda-12",
+      "doc_id": "15",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_15::sec:4::c0",
+        "cnli_15::sec:3::c1"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_405__nda-12",
+      "doc_id": "405",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_405::sec:0::c1",
+        "cnli_405::sec:0::c2",
+        "cnli_405::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_405::sec:0::c2 -> USES_TERM(possible transaction) -> cnli_405::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_39__nda-12",
+      "doc_id": "39",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_39::sec:4::c0",
+        "cnli_39::sec:2::c0",
+        "cnli_39::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_39::sec:4::c0 -> USES_TERM(project) -> cnli_39::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_488__nda-12",
+      "doc_id": "488",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_488::sec:4::c0",
+        "cnli_488::sec:3::c0"
+      ],
+      "graph_paths": [],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_29__nda-12",
+      "doc_id": "29",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_29::sec:3::c0",
+        "cnli_29::sec:1::c0",
+        "cnli_29::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_29::sec:3::c0 -> USES_TERM(nda) -> cnli_29::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_73__nda-12",
+      "doc_id": "73",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "Entailment",
+      "correct": true,
+      "passage_ids": [
+        "cnli_73::sec:3::c1",
+        "cnli_73::sec:7::c0",
+        "cnli_73::sec:3::c0",
+        "cnli_73::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_73::sec:3::c1 -> USES_TERM(representatives) -> cnli_73::sec:3::c0",
+        "cnli_73::sec:7::c0 -> USES_TERM(assignee) -> cnli_73::sec:0::c0"
+      ],
+      "evidence_recall": 1.0
+    },
+    {
+      "example_id": "cnli_547__nda-12",
+      "doc_id": "547",
+      "hypothesis_id": "nda-12",
+      "gold_answer": "Entailment",
+      "pred_answer": "NotMentioned",
+      "correct": false,
+      "passage_ids": [
+        "cnli_547::sec:1::c0",
+        "cnli_547::sec:3::c0",
+        "cnli_547::sec:0::c0"
+      ],
+      "graph_paths": [
+        "cnli_547::sec:3::c0 -> USES_TERM(business transaction) -> cnli_547::sec:0::c0"
+      ],
+      "evidence_recall": 0.5
+    }
+  ]
+}

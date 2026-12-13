@@ -1,0 +1,76 @@
+{
+  "benchmark": "ContractNLI",
+  "split": "dev200_n30",
+  "n_resamples": 10000,
+  "seed": 42,
+  "systems": {
+    "hybrid": {
+      "n": 30,
+      "accuracy": 0.5667,
+      "macro_f1": 0.4621,
+      "not_mentioned_f1": 0.0,
+      "evidence_recall_mean": 0.7389,
+      "mean_context_tokens": 338.2,
+      "retrieval_ms_p50": 0.51,
+      "graph_ms_p50": 0.0,
+      "llm_ms_p50": 0.0,
+      "cost_per_q_usd": 9.3e-05,
+      "total_cost_usd": 0.0028,
+      "unparsed_count": 0,
+      "model_id": "openai/gpt-oss-20b",
+      "commit": "23b59fc"
+    },
+    "graph_off": {
+      "n": 30,
+      "accuracy": 0.5667,
+      "macro_f1": 0.4621,
+      "not_mentioned_f1": 0.0,
+      "evidence_recall_mean": 0.7389,
+      "mean_context_tokens": 338.2,
+      "retrieval_ms_p50": 0.55,
+      "graph_ms_p50": 0.0,
+      "llm_ms_p50": 0.0,
+      "cost_per_q_usd": 9.3e-05,
+      "total_cost_usd": 0.0028,
+      "unparsed_count": 0,
+      "model_id": "openai/gpt-oss-20b",
+      "commit": "23b59fc"
+    },
+    "ours": {
+      "n": 30,
+      "accuracy": 0.6667,
+      "macro_f1": 0.5176,
+      "not_mentioned_f1": 0.0,
+      "evidence_recall_mean": 0.8379,
+      "mean_context_tokens": 550.0,
+      "retrieval_ms_p50": 0.48,
+      "graph_ms_p50": 19.83,
+      "llm_ms_p50": 0.0,
+      "cost_per_q_usd": 0.00012,
+      "total_cost_usd": 0.0036,
+      "unparsed_count": 0,
+      "model_id": "openai/gpt-oss-20b",
+      "commit": "23b59fc"
+    }
+  },
+  "comparisons_vs_ours": {
+    "hybrid": {
+      "n_paired": 30,
+      "delta_pp": 10.0,
+      "ci95_low_pp": 0.0,
+      "ci95_high_pp": 20.0,
+      "ours_only": 3,
+      "base_only": 0,
+      "mcnemar_p": 0.25
+    },
+    "graph_off": {
+      "n_paired": 30,
+      "delta_pp": 10.0,
+      "ci95_low_pp": 0.0,
+      "ci95_high_pp": 20.0,
+      "ours_only": 3,
+      "base_only": 0,
+      "mcnemar_p": 0.25
+    }
+  }
+}
