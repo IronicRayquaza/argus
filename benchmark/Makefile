@@ -1,8 +1,16 @@
 PYTHON := ../.venv/Scripts/python.exe
 LIVE ?= 0
 SYSTEM ?= ours
+SPLIT ?= dev200
+LIMIT ?= 0
+RERUN_REASON ?=
 
-.PHONY: setup-db stop-db dev-slice graph-dev graph dev-retrieval-check dev-eval
+LIVE_FLAG := $(if $(filter 1,$(LIVE)),--live,)
+LIMIT_FLAG := $(if $(filter-out 0,$(LIMIT)),--limit $(LIMIT),)
+REASON_FLAG := $(if $(strip $(RERUN_REASON)),--rerun-reason "$(RERUN_REASON)",)
+SPLIT_LABEL := $(if $(filter-out 0,$(LIMIT)),$(SPLIT)_n$(LIMIT),$(SPLIT))
+
+.PHONY: setup-db stop-db graph-dev graph eval-one eval stats verify
 
 setup-db:
 	powershell -NoProfile -Command "\
@@ -25,19 +33,23 @@ setup-db:
 stop-db:
 	docker rm -f argus-hydradb
 
-dev-slice:
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --build-slice
-
 graph-dev:
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --build-graph --contracts dev200
+	cd .. && .venv/Scripts/python.exe -m benchmark.contract_nli --build-graph --split dev
 
 graph:
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --build-graph --contracts all
+	cd .. && .venv/Scripts/python.exe -m benchmark.contract_nli --build-graph --split all
 
-dev-retrieval-check:
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --eval --split dev200 --system vector --retrieval-only
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --eval --split dev200 --system hybrid --retrieval-only
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --eval --split dev200 --system ours --retrieval-only
+eval-one:
+	cd .. && .venv/Scripts/python.exe -m benchmark.contract_nli --eval --split $(SPLIT) --system $(SYSTEM) $(LIVE_FLAG) $(LIMIT_FLAG) $(REASON_FLAG)
 
-dev-eval:
-	cd .. && .venv/Scripts/python.exe -m benchmark.runner --eval --split dev200 --system $(SYSTEM) $(if $(filter 1,$(LIVE)),--live,)
+eval:
+	@for %%s in (vector hybrid graph_off same_budget ours) do ( \
+		cd .. && .venv/Scripts/python.exe -m benchmark.contract_nli --eval --split $(SPLIT) --system %%s $(LIVE_FLAG) $(LIMIT_FLAG) $(REASON_FLAG) || exit /b 1 \
+	)
+	$(MAKE) stats SPLIT=$(SPLIT) LIMIT=$(LIMIT)
+
+stats:
+	cd .. && .venv/Scripts/python.exe -m benchmark.stats --split $(SPLIT_LABEL)
+
+verify:
+	cd .. && .venv/Scripts/python.exe -m benchmark.verify --split $(SPLIT_LABEL)

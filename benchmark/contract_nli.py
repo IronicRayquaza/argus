@@ -15,7 +15,7 @@ from pathlib import Path
 from core.answer import CachedLLMClient, build_prompt
 from core.graph import ArgusGraph
 from core.parser import ParsedAgreement, parse_agreement
-from core.retrieve import AgreementIndex, LocalEmbedder, RetrievalOutput
+from core.retrieve import AgreementIndex, LocalEmbedder, RetrievalOutput, RetrievedPassage
 
 from .dataset import compute_evidence_recall
 
@@ -28,7 +28,9 @@ DEFAULT_CNLI_DIR = Path(
 CNLI_PARSED_CACHE_DIR = Path("benchmark/cache/cnli_parsed")
 CNLI_EMBED_CACHE_DIR = Path("benchmark/cache/embeddings")
 CNLI_DEV_SLICE_PATH = Path("benchmark/cnli_dev_slice_200.json")
-CNLI_DEV_RUNS_LOG = Path("benchmark/results/cnli_dev_runs.jsonl")
+RESULTS_DIR = Path("benchmark/results")
+CNLI_DEV_RUNS_LOG = RESULTS_DIR / "cnli_dev_runs.jsonl"
+TEST_LOCK_PATH = Path("benchmark/test_lock.json")
 CNLI_CHOICES = ["Entailment", "Contradiction", "NotMentioned"]
 
 
@@ -149,6 +151,7 @@ def build_cnli_dev_slice(
             selected.append(pool[0])
             needed -= 1
 
+    rng.shuffle(selected)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "seed": seed,
@@ -279,9 +282,105 @@ def compute_macro_f1(y_true: list[str], y_pred: list[str | None]) -> tuple[float
     return macro, f1s["NotMentioned"]
 
 
-def run_eval(args: argparse.Namespace) -> None:
+def assert_no_leak(
+    ex: ContractNLIExample,
+    prompt: str,
+    passages: list[RetrievedPassage],
+    valid_source_ids: set[str],
+) -> None:
+    """Assert zero example-ID or cross-document/cross-split passage leakage."""
+    if ex.example_id and ex.example_id in prompt:
+        raise AssertionError(
+            f"Leak check failed: example_id {ex.example_id!r} present in prompt"
+        )
+    seen_ids: set[str] = set()
+    for p in passages:
+        if p.source_id not in valid_source_ids:
+            raise AssertionError(
+                f"Leak check failed: passage {p.source_id!r} outside doc {ex.doc_id!r}"
+            )
+        if p.source_id in seen_ids:
+            raise AssertionError(
+                f"Leak check failed: duplicate passage {p.source_id!r} for {ex.example_id!r}"
+            )
+        seen_ids.add(p.source_id)
+
+
+def enforce_test_lock(
+    *,
+    split: str,
+    system: str,
+    live: bool,
+    rerun_reason: str | None,
+    test_lock_path: Path = TEST_LOCK_PATH,
+) -> None:
+    """Block repeated live test evaluations unless --rerun-reason is supplied."""
+    if split != "test" or not live or not test_lock_path.exists():
+        return
+    data = json.loads(test_lock_path.read_text(encoding="utf-8"))
+    systems = data.get("systems")
+    is_locked = (
+        system in systems
+        if isinstance(systems, dict)
+        else bool(data.get("locked", True))
+    )
+    if is_locked and not (rerun_reason and rerun_reason.strip()):
+        raise RuntimeError(
+            f"Test split is locked for system '{system}' in {test_lock_path}. "
+            "Pass --rerun-reason '<reason>' to re-run test."
+        )
+
+
+def write_test_lock(
+    *,
+    system: str,
+    model_id: str,
+    split: str,
+    n: int,
+    rerun_reason: str | None,
+    test_lock_path: Path = TEST_LOCK_PATH,
+) -> None:
+    """Record a completed live test evaluation in test_lock.json."""
+    existing: dict[str, object] = {}
+    if test_lock_path.exists():
+        existing = json.loads(test_lock_path.read_text(encoding="utf-8"))
+    systems = existing.get("systems")
+    if not isinstance(systems, dict):
+        systems = {}
+    systems[system] = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "commit": _git_commit(),
+        "model_id": model_id,
+        "split": split,
+        "n": n,
+        "rerun_reason": rerun_reason.strip() if rerun_reason else None,
+    }
+    payload = {
+        "locked": True,
+        "split": split,
+        "systems": systems,
+    }
+    test_lock_path.parent.mkdir(parents=True, exist_ok=True)
+    test_lock_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def run_eval(
+    args: argparse.Namespace,
+    *,
+    results_dir: Path = RESULTS_DIR,
+    test_lock_path: Path = TEST_LOCK_PATH,
+) -> None:
     """Evaluate a system on ContractNLI dev200 / dev / test."""
     _load_dotenv()
+    rerun_reason = getattr(args, "rerun_reason", None)
+    enforce_test_lock(
+        split=args.split,
+        system=args.system,
+        live=bool(args.live),
+        rerun_reason=rerun_reason,
+        test_lock_path=test_lock_path,
+    )
+
     data_dir = Path(args.data_dir)
     docs_by_id, examples = load_cnli_examples(data_dir=data_dir, split=args.split)
     if args.limit > 0:
@@ -290,10 +389,12 @@ def run_eval(args: argparse.Namespace) -> None:
     embedder = LocalEmbedder()
     doc_ids = sorted({ex.doc_id for ex in examples})
     indexes: dict[str, AgreementIndex] = {}
+    valid_ids_by_doc: dict[str, set[str]] = {}
     t_idx = time.perf_counter()
     for did in doc_ids:
         parsed = _load_or_parse_nda(docs_by_id[did])
         indexes[did] = AgreementIndex(parsed, embedder=embedder, cache_dir=CNLI_EMBED_CACHE_DIR)
+        valid_ids_by_doc[did] = {c.source_id for c in parsed.clauses}
     print(
         f"Prepared {len(indexes)} ContractNLI indexes ({len(examples)} examples) "
         f"in {time.perf_counter() - t_idx:.2f}s"
@@ -303,6 +404,8 @@ def run_eval(args: argparse.Namespace) -> None:
     llm = None if args.retrieval_only else CachedLLMClient()
 
     recalls: list[float] = []
+    recalls_by_id: dict[str, float] = {}
+    paths_by_id: dict[str, list[str]] = {}
     retrieval_times: list[float] = []
     graph_times: list[float] = []
     llm_times: list[float] = []
@@ -314,6 +417,7 @@ def run_eval(args: argparse.Namespace) -> None:
     in_tokens: list[int] = []
     out_tokens: list[int] = []
     pending_llm: list[tuple[ContractNLIExample, str, list[str]]] = []
+    predictions: list[dict[str, object]] = []
 
     try:
         for ex in examples:
@@ -329,7 +433,10 @@ def run_eval(args: argparse.Namespace) -> None:
                 token_budget=args.token_budget,
             )
             if ex.gold_text:
-                recalls.append(compute_evidence_recall(ex.gold_text, ret.passages))
+                rec = compute_evidence_recall(ex.gold_text, ret.passages)
+                recalls.append(rec)
+                recalls_by_id[ex.example_id] = rec
+            paths_by_id[ex.example_id] = [p.path for p in ret.passages if p.path]
             retrieval_times.append(ret.retrieval_ms)
             graph_times.append(ret.graph_ms)
             passage_counts.append(len(ret.passages))
@@ -337,7 +444,7 @@ def run_eval(args: argparse.Namespace) -> None:
 
             if llm is not None:
                 prompt = build_prompt(ex.question, ex.choices, ret.passages)
-                assert ex.example_id not in prompt
+                assert_no_leak(ex, prompt, ret.passages, valid_ids_by_doc[ex.doc_id])
                 pending_llm.append((ex, prompt, [p.source_id for p in ret.passages]))
     finally:
         if graph is not None:
@@ -351,16 +458,20 @@ def run_eval(args: argparse.Namespace) -> None:
 
         def _call_one(item: tuple[ContractNLIExample, str, list[str]]):
             ex_item, prompt_text, pids = item
-            return ex_item, llm.complete(
-                prompt_text,
-                choices=ex_item.choices,
-                passage_ids=pids,
-                live=args.live,
+            return (
+                ex_item,
+                pids,
+                llm.complete(
+                    prompt_text,
+                    choices=ex_item.choices,
+                    passage_ids=pids,
+                    live=args.live,
+                ),
             )
 
         workers = max(1, args.workers) if args.live else 1
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for ex_item, resp in pool.map(_call_one, pending_llm):
+            for ex_item, pids, resp in pool.map(_call_one, pending_llm):
                 done_count += 1
                 if resp.answer is None:
                     unparsed_count += 1
@@ -370,6 +481,23 @@ def run_eval(args: argparse.Namespace) -> None:
                 in_tokens.append(resp.prompt_tokens)
                 out_tokens.append(resp.completion_tokens)
                 llm_times.append(resp.latency_ms)
+                predictions.append(
+                    {
+                        "example_id": ex_item.example_id,
+                        "doc_id": ex_item.doc_id,
+                        "hypothesis_id": ex_item.hypothesis_id,
+                        "gold_answer": ex_item.gold_answer,
+                        "pred_answer": resp.answer,
+                        "correct": bool(resp.answer == ex_item.gold_answer),
+                        "passage_ids": pids,
+                        "graph_paths": paths_by_id.get(ex_item.example_id, []),
+                        "evidence_recall": (
+                            round(recalls_by_id[ex_item.example_id], 4)
+                            if ex_item.example_id in recalls_by_id
+                            else None
+                        ),
+                    }
+                )
                 step = 10 if total_count <= 100 else 25
                 if done_count % step == 0 or done_count == total_count:
                     acc_so_far = sum(
@@ -422,9 +550,24 @@ def run_eval(args: argparse.Namespace) -> None:
         summary["llm_ms_p50"] = round(_percentile(llm_times, 50), 2)
         summary["llm_ms_p95"] = round(_percentile(llm_times, 95), 2)
 
-        CNLI_DEV_RUNS_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with CNLI_DEV_RUNS_LOG.open("a", encoding="utf-8") as f:
+        results_dir.mkdir(parents=True, exist_ok=True)
+        run_log_path = results_dir / CNLI_DEV_RUNS_LOG.name
+        with run_log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(summary) + "\n")
+
+        out_file = results_dir / f"cnli_{split_label}_{args.system}.json"
+        out_payload = {"summary": summary, "predictions": predictions}
+        out_file.write_text(json.dumps(out_payload, indent=2) + "\n", encoding="utf-8")
+
+        if args.split == "test" and args.live:
+            write_test_lock(
+                system=args.system,
+                model_id=llm.model_id if llm else "",
+                split=args.split,
+                n=len(examples),
+                rerun_reason=rerun_reason,
+                test_lock_path=test_lock_path,
+            )
 
     print(json.dumps(summary, indent=2))
 
@@ -451,6 +594,7 @@ def main() -> None:
     parser.add_argument("--token-budget", type=int, default=4000)
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--rerun-reason", default=None)
 
     args = parser.parse_args()
     data_dir = Path(args.data_dir)
