@@ -28,6 +28,7 @@ DEFAULT_CNLI_DIR = Path(
 CNLI_PARSED_CACHE_DIR = Path("benchmark/cache/cnli_parsed")
 CNLI_EMBED_CACHE_DIR = Path("benchmark/cache/embeddings")
 CNLI_DEV_SLICE_PATH = Path("benchmark/cnli_dev_slice_200.json")
+CNLI_DEV50_SLICE_PATH = Path("benchmark/cnli_dev_slice_50.json")
 RESULTS_DIR = Path("benchmark/results")
 CNLI_DEV_RUNS_LOG = RESULTS_DIR / "cnli_dev_runs.jsonl"
 TEST_LOCK_PATH = Path("benchmark/test_lock.json")
@@ -166,10 +167,10 @@ def build_cnli_dev_slice(
 def load_cnli_examples(
     data_dir: Path = DEFAULT_CNLI_DIR,
     split: str = "dev200",
-    slice_path: Path = CNLI_DEV_SLICE_PATH,
+    slice_path: Path | None = None,
 ) -> tuple[dict[str, dict], list[ContractNLIExample]]:
-    """Load ContractNLI documents and examples for dev200, dev, or test."""
-    raw_split = "dev" if split == "dev200" else split
+    """Load ContractNLI documents and examples for dev50, dev200, dev, or test."""
+    raw_split = "dev" if split in {"dev50", "dev200"} else split
     data = _load_split_json(data_dir, raw_split)
     labels = data["labels"]
     docs_by_id = {str(doc["id"]): doc for doc in data["documents"]}
@@ -177,11 +178,14 @@ def load_cnli_examples(
     for doc in data["documents"]:
         all_examples.extend(_doc_to_examples(doc, labels))
 
-    if split != "dev200":
+    if split not in {"dev50", "dev200"}:
         return docs_by_id, all_examples
 
+    if slice_path is None:
+        slice_path = CNLI_DEV50_SLICE_PATH if split == "dev50" else CNLI_DEV_SLICE_PATH
+    target_size = 50 if split == "dev50" else 200
     if not slice_path.exists():
-        build_cnli_dev_slice(data_dir=data_dir, out_path=slice_path)
+        build_cnli_dev_slice(data_dir=data_dir, out_path=slice_path, target_size=target_size)
     payload = json.loads(slice_path.read_text(encoding="utf-8"))
     order_map = {eid: idx for idx, eid in enumerate(payload["example_ids"])}
     filtered = [ex for ex in all_examples if ex.example_id in order_map]
@@ -579,7 +583,7 @@ def main() -> None:
     parser.add_argument("--build-slice", action="store_true")
     parser.add_argument("--build-graph", action="store_true")
     parser.add_argument("--eval", action="store_true")
-    parser.add_argument("--split", choices=["dev200", "dev", "test"], default="dev200")
+    parser.add_argument("--split", choices=["dev50", "dev200", "dev", "test"], default="dev200")
     parser.add_argument(
         "--system",
         choices=["vector", "hybrid", "graph_off", "same_budget", "ours"],
@@ -599,8 +603,14 @@ def main() -> None:
     args = parser.parse_args()
     data_dir = Path(args.data_dir)
     if args.build_slice:
-        ids = build_cnli_dev_slice(data_dir=data_dir, out_path=CNLI_DEV_SLICE_PATH)
-        print(f"Wrote {len(ids)} stratified ContractNLI dev IDs to {CNLI_DEV_SLICE_PATH}")
+        target_slice = CNLI_DEV50_SLICE_PATH if args.split == "dev50" else CNLI_DEV_SLICE_PATH
+        target_size = 50 if args.split == "dev50" else 200
+        ids = build_cnli_dev_slice(
+            data_dir=data_dir,
+            out_path=target_slice,
+            target_size=target_size,
+        )
+        print(f"Wrote {len(ids)} stratified ContractNLI dev IDs to {target_slice}")
     if args.build_graph:
         run_build_graph(data_dir=data_dir, split=args.split, namespace=args.namespace)
     if args.eval:

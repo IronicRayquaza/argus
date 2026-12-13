@@ -88,3 +88,8 @@ Only the following bounded grid is evaluated on the 200-question dev slice; each
   - Metrics: Exact-match accuracy, 3-class Macro-F1, `NotMentioned` F1 (abstention), and Evidence Recall against gold spans.
   - Pre-registered NDA grid: `top_k in {2, 3, 4}`, `hybrid_alpha in {0.3, 0.5, 0.7}`, `graph_hops in {1, 2}`, `passages_per_hop in {2, 3}`.
 
+## 8. Model Alignment Note (`dev50` Free-Tier Slice)
+
+- **Model Switch (`openai/gpt-oss-20b` → `openai/gpt-oss-120b`):** After hitting Groq free tier's 200,000 tokens/day cap on `openai/gpt-oss-20b` (`Used: 199,339 / 200,000` during `dev200`), we switched `LLM_MODEL` to `openai/gpt-oss-120b` (`LLM_REASONING_EFFORT=low`) and added a stratified 50-example slice (`benchmark/cnli_dev_slice_50.json`, `dev50`, `seed=42`) covering all 3 label classes so all 5 systems (`vector`, `hybrid`, `graph_off`, `same_budget`, `ours`) complete identically on the same model within Groq free tier's daily token cap.
+
+
