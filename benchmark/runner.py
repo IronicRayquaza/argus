@@ -7,6 +7,7 @@ import statistics
 import subprocess
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from core.answer import CachedLLMClient, build_prompt
@@ -165,6 +166,8 @@ def run_eval(args: argparse.Namespace) -> None:
     if not DEV_SLICE_PATH.exists():
         build_dev_slice_200(data_dir=data_dir, out_path=DEV_SLICE_PATH)
     examples = load_dev_slice(data_dir=data_dir, slice_path=DEV_SLICE_PATH)
+    if args.limit > 0:
+        examples = examples[: args.limit]
 
     embedder = LocalEmbedder()
     by_contract: dict[str, list[MaudExample]] = defaultdict(list)
@@ -191,9 +194,11 @@ def run_eval(args: argparse.Namespace) -> None:
     passage_counts: list[int] = []
     token_counts: list[int] = []
     correct_flags: list[int] = []
+    unparsed_count = 0
     costs: list[float] = []
     in_tokens: list[int] = []
     out_tokens: list[int] = []
+    pending_llm: list[tuple[MaudExample, str, list[str]]] = []
 
     try:
         for ex in examples:
@@ -216,29 +221,54 @@ def run_eval(args: argparse.Namespace) -> None:
 
             if llm is not None:
                 prompt = build_prompt(ex.question, ex.choices, ret.passages)
-                # Leak check: gold_answer metadata must not appear outside allowed choices/text
                 assert ex.example_id not in prompt
                 passage_ids = [p.source_id for p in ret.passages]
-                resp = llm.complete(
-                    prompt,
-                    choices=ex.choices,
-                    passage_ids=passage_ids,
-                    live=args.live,
-                )
-                is_correct = 1 if resp.answer == ex.gold_answer else 0
-                correct_flags.append(is_correct)
-                costs.append(resp.cost_usd)
-                in_tokens.append(resp.prompt_tokens)
-                out_tokens.append(resp.completion_tokens)
-                llm_times.append(resp.latency_ms)
+                pending_llm.append((ex, prompt, passage_ids))
     finally:
         if graph is not None:
             graph.close()
 
+    if llm is not None and pending_llm:
+        done_count = 0
+        total_count = len(pending_llm)
+        t_eval_start = time.perf_counter()
+
+        def _call_one(item: tuple[MaudExample, str, list[str]]):
+            ex_item, prompt_text, pids = item
+            return ex_item, llm.complete(
+                prompt_text,
+                choices=ex_item.choices,
+                passage_ids=pids,
+                live=args.live,
+            )
+
+        workers = max(1, args.workers) if args.live else 1
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for ex_item, resp in pool.map(_call_one, pending_llm):
+                done_count += 1
+                if resp.answer is None:
+                    unparsed_count += 1
+                correct_flags.append(1 if resp.answer == ex_item.gold_answer else 0)
+                costs.append(resp.cost_usd)
+                in_tokens.append(resp.prompt_tokens)
+                out_tokens.append(resp.completion_tokens)
+                llm_times.append(resp.latency_ms)
+                progress_step = 10 if total_count <= 100 else 25
+                if done_count % progress_step == 0 or done_count == total_count:
+                    acc_so_far = statistics.mean(correct_flags)
+                    elapsed_s = time.perf_counter() - t_eval_start
+                    print(
+                        f"[eval:{args.system}] {done_count}/{total_count} "
+                        f"acc={acc_so_far:.3f} unparsed={unparsed_count} "
+                        f"({elapsed_s:.1f}s)",
+                        flush=True,
+                    )
+
+    split_label = f"{args.split}_n{len(examples)}" if args.limit > 0 else args.split
     summary: dict[str, object] = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "commit": _git_commit(),
-        "split": args.split,
+        "split": split_label,
         "system": args.system,
         "retrieval_only": args.retrieval_only,
         "n": len(examples),
@@ -260,6 +290,7 @@ def run_eval(args: argparse.Namespace) -> None:
     if not args.retrieval_only and correct_flags:
         summary["model_id"] = llm.model_id if llm else ""
         summary["accuracy"] = round(statistics.mean(correct_flags), 4)
+        summary["unparsed_count"] = unparsed_count
         summary["cost_per_q_usd"] = round(statistics.mean(costs), 6)
         summary["total_cost_usd"] = round(sum(costs), 4)
         summary["mean_prompt_tokens"] = round(statistics.mean(in_tokens), 1)
@@ -295,6 +326,8 @@ def main() -> None:
     parser.add_argument("--hops", type=int, default=1)
     parser.add_argument("--passages-per-hop", type=int, default=4)
     parser.add_argument("--token-budget", type=int, default=4000)
+    parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--limit", type=int, default=0)
 
     args = parser.parse_args()
     data_dir = Path(args.data_dir)

@@ -56,11 +56,27 @@ class MaudExample:
     example_id: str
     contract_name: str
     question: str
+    subquestion: str
     category: str
     data_type: str
     choices: list[str]
     gold_answer: str
     gold_text: str
+
+
+def is_binary_subquestion(subquestion: str) -> bool:
+    """Return True when row belongs to one of MAUD's 10 multi-label binary subquestions."""
+    sq = subquestion.strip()
+    return bool(sq and sq != "<NONE>")
+
+
+def format_maud_question(question: str, subquestion: str) -> str:
+    """Format MAUD question + subquestion for single-choice or binary evaluation."""
+    q = question.strip()
+    sq = subquestion.strip()
+    if is_binary_subquestion(sq):
+        return f"{q} — Does '{sq}' apply?"
+    return q
 
 
 def resolve_contract_path(data_dir: Path, contract_name: str) -> Path:
@@ -76,18 +92,27 @@ def resolve_contract_path(data_dir: Path, contract_name: str) -> Path:
     raise FileNotFoundError(f"Contract file not found for {contract_name!r} in {contracts_dir}")
 
 
-def load_question_choices(data_dir: Path = DEFAULT_MAUD_DIR) -> dict[str, list[str]]:
-    """Collect allowed answer choices per question from train + dev (never touches test)."""
-    choices_by_q: dict[str, set[str]] = defaultdict(set)
+def load_question_choices(
+    data_dir: Path = DEFAULT_MAUD_DIR,
+) -> dict[tuple[str, str], list[str]]:
+    """Collect allowed choices per (question, subquestion) from train + dev (never test)."""
+    choices_by_pair: dict[tuple[str, str], set[str]] = defaultdict(set)
     for split in ("train", "dev"):
         csv_path = data_dir / f"MAUD_{split}.csv"
         with csv_path.open("r", encoding="utf-8") as f:
             for row in csv.DictReader(f):
                 q = row["question"].strip()
-                ans = row["answer"].strip()
-                if q and ans:
-                    choices_by_q[q].add(ans)
-    return {q: sorted(vals) for q, vals in choices_by_q.items()}
+                sq = (row.get("subquestion") or "<NONE>").strip() or "<NONE>"
+                if is_binary_subquestion(sq):
+                    choices_by_pair[(q, sq)].update({"No", "Yes"})
+                else:
+                    ans = row["answer"].strip()
+                    if q and ans:
+                        choices_by_pair[(q, sq)].add(ans)
+    return {
+        pair: (["No", "Yes"] if is_binary_subquestion(pair[1]) else sorted(vals))
+        for pair, vals in choices_by_pair.items()
+    }
 
 
 def _load_real_contract_dev_rows(data_dir: Path) -> list[dict[str, str]]:
@@ -127,7 +152,6 @@ def build_dev_slice_200(
         selected.extend(ids[:take])
         remainders.append((exact_quota - take, key, ids[take:]))
 
-    # Fill remaining slots by largest fractional remainder
     remainders.sort(key=lambda item: item[0], reverse=True)
     needed = target_size - len(selected)
     for _, _, pool in remainders:
@@ -152,27 +176,36 @@ def load_dev_slice(
     data_dir: Path = DEFAULT_MAUD_DIR,
     slice_path: Path = Path("benchmark/dev_slice_200.json"),
 ) -> list[MaudExample]:
-    """Load the pre-registered 200-question dev slice."""
+    """Load the pre-registered 200-question dev slice using official MAUD labels."""
     payload = json.loads(slice_path.read_text(encoding="utf-8"))
     wanted_ids = set(payload["example_ids"])
     order_map = {eid: idx for idx, eid in enumerate(payload["example_ids"])}
-    choices_by_q = load_question_choices(data_dir)
+    choices_by_pair = load_question_choices(data_dir)
 
     examples: list[MaudExample] = []
     for row in _load_real_contract_dev_rows(data_dir):
         eid = row["_example_id"]
         if eid not in wanted_ids:
             continue
-        q = row["question"].strip()
+        raw_q = row["question"].strip()
+        sq = (row.get("subquestion") or "<NONE>").strip() or "<NONE>"
+        prompt_q = format_maud_question(raw_q, sq)
+        if is_binary_subquestion(sq):
+            choices = ["No", "Yes"]
+            gold = "Yes" if row["label"].strip() == "1" else "No"
+        else:
+            gold = row["answer"].strip()
+            choices = choices_by_pair.get((raw_q, sq), [gold])
         examples.append(
             MaudExample(
                 example_id=eid,
                 contract_name=row["contract_name"].strip(),
-                question=q,
+                question=prompt_q,
+                subquestion=sq,
                 category=row["category"].strip(),
                 data_type=row["data_type"].strip(),
-                choices=choices_by_q.get(q, [row["answer"].strip()]),
-                gold_answer=row["answer"].strip(),
+                choices=choices,
+                gold_answer=gold,
                 gold_text=row["text"],
             )
         )

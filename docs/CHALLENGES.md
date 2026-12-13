@@ -26,4 +26,9 @@ Running log of engineering challenges encountered while building **Argus** and h
 - **Problem:** `BAAI/bge-small-en-v1.5` via `fastembed` at default `batch_size=256` spiked to `5.2 GB` RAM and took `~160s` for a single contract (`460` clauses), and even `batch_size=16, threads=8` took `8.40s` per `32` clauses (`~120s/contract`), which would blow past Render's `512 MB` RAM limit on live uploads.
 - **Fix:** Switched `LocalEmbedder` to `minishlab/potion-base-8M` (`30 MB` footprint, `dim=256`, `0.09s` for all `460` clauses of `contract_0.txt` on CPU — ~1,700x faster and well inside Render's `512 MB` RAM cap), and keyed embedding `.npy` cache files by `{model_slug}__{agreement_id}.npy`.
 
+## 7. MAUD Non-Unique `id` Column & Multi-Label `subquestion` Schema
+- **Problem:** In `MAUD_dev.csv`, `id` is a question/spec identifier (`144` unique IDs across `6,753` rows) rather than a unique row key, and `10` multi-label questions encode binary `subquestion` + `label` (`0`/`1`) rows while storing raw comma-joined combinations (up to `74` unique strings) in `answer`.
+- **Fix:** Keyed `dev_slice_200.json` by deterministic CSV row index (`dev_{idx}`), and aligned `benchmark/dataset.py` to use `["No", "Yes"]` + `label` (`1`/`0`) for rows with `subquestion != "<NONE>"`, reserving `answer` for the `82` single-choice `<NONE>` questions.
+
+
 

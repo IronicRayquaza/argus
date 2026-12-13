@@ -43,7 +43,7 @@ All five systems share the exact same agreement chunking, local embedding model,
 - **Graph Engine & SDK:** HydraDB `0.5.0` (`ghcr.io/hydra-db/hydradb:0.5.0`) + SelfGraph `0.3.0`.
 - **Context Token Budget:** `4,000` tokens per question across all 5 systems.
 - **Decoding:** `temperature = 0.0`, `seed = 42`.
-- **LLM Policy:** `DeepSeek V4 Flash` starting model via OpenAI-compatible client (`LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`); backup `GPT-5 nano`. Cache keys include `model_id` so responses across models never mix. Any model switch is allowed only before Hour 12 for practical availability/latency/pricing reasons, applies to all 5 systems, and is disclosed in `README.md`.
+- **LLM Policy:** `mistral-small-2603` / `mistral-small-latest` (Mistral Small 4) via Mistral Experiment free tier (`$0` actual spend; equivalent commercial list price `$0.15` input / `$0.60` output per 1M tokens, 1 RPS throttle) using our OpenAI-compatible client (`LLM_BASE_URL=https://api.mistral.ai/v1`, `LLM_MODEL`, `LLM_API_KEY`). Switched from `deepseek-flash` before any dev LLM run so the entire benchmark and live demo run at `$0` API spend. Cache keys include `model_id` and `disable_thinking` so responses never mix. Any subsequent model switch requires a practical availability/pricing reason and disclosure in `README.md`.
 - **Fixed Prompt Template:** Identical closed-set multiple-choice prompt used by all 5 systems:
 
 ```text
