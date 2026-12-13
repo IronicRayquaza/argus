@@ -71,6 +71,19 @@ def test_hydradb_ingest_and_expand_seeds():
         res_ref = graph.expand_seeds([sec21_clause.source_id], hops=1, passages_per_hop=4)
         assert sec53_clause.source_id in res_ref.expanded_source_ids
         assert any("REFERS_TO" in p.edge_chain for p in res_ref.paths)
+
+        # Verify hub skipping filters high-degree terms while keeping low-degree terms
+        sup_term_id = next(t.term_id for t in parsed.defined_terms if t.name == "Superior Proposal")
+        co_term_id = next(t.term_id for t in parsed.defined_terms if t.name == "Company")
+        res_antihub = graph.expand_seeds(
+            [sec53_clause.source_id],
+            hops=1,
+            passages_per_hop=4,
+            term_degrees={sup_term_id: 2, co_term_id: 400},
+            max_hub_degree=25,
+        )
+        assert sec11_clause.source_id in res_antihub.expanded_source_ids
+        assert not any("USES_TERM(company)" in p.label for p in res_antihub.paths)
     finally:
         graph.close()
 
@@ -100,5 +113,18 @@ def test_hydradb_bulk_ingest_parity_with_selfgraph():
         res_ref = graph.expand_seeds([sec21_clause.source_id], hops=1, passages_per_hop=4)
         assert sec53_clause.source_id in res_ref.expanded_source_ids
         assert any("REFERS_TO" in p.edge_chain for p in res_ref.paths)
+
+        # Verify hub skipping filters high-degree terms while keeping low-degree terms
+        sup_term_id = next(t.term_id for t in parsed.defined_terms if t.name == "Superior Proposal")
+        co_term_id = next(t.term_id for t in parsed.defined_terms if t.name == "Company")
+        res_antihub = graph.expand_seeds(
+            [sec53_clause.source_id],
+            hops=1,
+            passages_per_hop=4,
+            term_degrees={sup_term_id: 2, co_term_id: 400},
+            max_hub_degree=25,
+        )
+        assert sec11_clause.source_id in res_antihub.expanded_source_ids
+        assert not any("USES_TERM(company)" in p.label for p in res_antihub.paths)
     finally:
         graph.close()

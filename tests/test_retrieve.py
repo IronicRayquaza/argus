@@ -50,7 +50,7 @@ class _StubEmbedder:
 
 
 class _StubGraph:
-    def expand_seeds(self, seed_source_ids, hops=1, passages_per_hop=4):
+    def expand_seeds(self, seed_source_ids, hops=1, passages_per_hop=4, **_kwargs):
         target = "ret_0::sec:1.1::c0"
         return GraphExpansionResult(
             expanded_source_ids=[target],

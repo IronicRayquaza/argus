@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from selfgraph import (
@@ -330,8 +332,11 @@ class ArgusGraph:
         seed_source_ids: list[str],
         hops: int = 1,
         passages_per_hop: int = 4,
+        term_degrees: dict[str, int] | None = None,
+        max_hub_degree: int = 25,
+        candidate_scorer: Callable[[str], float] | None = None,
     ) -> GraphExpansionResult:
-        """Run anchored indexed-ID Cypher expansion across definitions & cross-refs."""
+        """Run anchored indexed-ID Cypher expansion with anti-hub & balanced ranking."""
         if not seed_source_ids or hops <= 0 or passages_per_hop <= 0:
             return GraphExpansionResult()
 
@@ -346,7 +351,7 @@ class ArgusGraph:
             if not frontier:
                 break
             frontier_iids = [_sk(ns, clause_eid(sid)) for sid in frontier]
-            added_this_hop: list[str] = []
+            seed_rank_map = {sid: idx for idx, sid in enumerate(frontier)}
 
             # 1) Clause -[:USES_TERM]-> DefinedTerm <-[:DEFINES]- DefiningClause
             uses_rows = self._graph.run_cypher(
@@ -354,85 +359,154 @@ class ArgusGraph:
                 {"seed_iids": frontier_iids, "ns": ns},
             ).rows
 
-            term_to_seed: dict[int, tuple[str, str]] = {}
+            term_to_seed: dict[int, tuple[str, str, int]] = {}
             term_iids: list[int] = []
             for row in uses_rows:
+                t_name = str(row["term_name"])
+                if term_degrees is not None and term_degrees.get(t_name, 0) > max_hub_degree:
+                    continue
                 t_iid = int(row["term_iid"])
-                if t_iid not in term_to_seed:
-                    term_to_seed[t_iid] = (row["src_name"], row["term_name"])
-                    term_iids.append(t_iid)
+                src_name = str(row["src_name"])
+                s_rank = seed_rank_map.get(src_name, len(frontier))
+                prev = term_to_seed.get(t_iid)
+                if prev is None or s_rank < prev[2]:
+                    term_to_seed[t_iid] = (src_name, t_name, s_rank)
+                    if prev is None:
+                        term_iids.append(t_iid)
 
+            def_candidates: list[tuple[float, str, GraphPath]] = []
             if term_iids:
                 def_rows = self._graph.run_cypher(
                     CYPHER_TERM_DEFINED_BY,
                     {"term_iids": term_iids, "ns": ns},
                 ).rows
+                best_def_by_target: dict[str, tuple[float, GraphPath]] = {}
                 for row in def_rows:
-                    if len(added_this_hop) >= passages_per_hop:
-                        break
-                    target_sid = row["def_name"]
+                    target_sid = str(row["def_name"])
                     if target_sid in seen_clauses:
                         continue
-                    seed_sid, term_name = term_to_seed[int(row["term_iid"])]
-                    seen_clauses.add(target_sid)
-                    added_this_hop.append(target_sid)
-                    expanded_ids.append(target_sid)
+                    seed_sid, term_name, s_rank = term_to_seed[int(row["term_iid"])]
+                    deg = term_degrees.get(term_name, 1) if term_degrees is not None else 1
+                    rel = candidate_scorer(target_sid) if candidate_scorer is not None else 0.0
+                    score = rel + 0.5 / math.log2(2.0 + max(deg, 1)) - 0.03 * s_rank
                     display_term = term_name.split("::term:")[-1].replace("_", " ")
-                    paths.append(
-                        GraphPath(
-                            seed_source_id=seed_sid,
-                            target_source_id=target_sid,
-                            hop=hop_idx,
-                            edge_chain=["USES_TERM", "DEFINES"],
-                            label=f"{seed_sid} -> USES_TERM({display_term}) -> {target_sid}",
-                        )
+                    path = GraphPath(
+                        seed_source_id=seed_sid,
+                        target_source_id=target_sid,
+                        hop=hop_idx,
+                        edge_chain=["USES_TERM", "DEFINES"],
+                        label=f"{seed_sid} -> USES_TERM({display_term}) -> {target_sid}",
                     )
+                    existing = best_def_by_target.get(target_sid)
+                    if existing is None or score > existing[0]:
+                        best_def_by_target[target_sid] = (score, path)
 
-            # 2) Clause -[:REFERS_TO]-> Section -[:CONTAINS]-> Clause (lead clauses)
-            if len(added_this_hop) < passages_per_hop:
-                ref_rows = self._graph.run_cypher(
-                    CYPHER_CLAUSE_REFERS_TO,
-                    {"seed_iids": frontier_iids, "ns": ns},
-                ).rows
-                sec_to_seed: dict[int, tuple[str, str]] = {}
-                sec_iids: list[int] = []
-                for row in ref_rows:
-                    s_iid = int(row["sec_iid"])
-                    if s_iid not in sec_to_seed:
-                        sec_to_seed[s_iid] = (row["src_name"], row["sec_name"])
+                def_candidates = [
+                    (sc, tid, gp) for tid, (sc, gp) in best_def_by_target.items()
+                ]
+                def_candidates.sort(key=lambda item: (-item[0], item[1]))
+
+            # 2) Clause -[:REFERS_TO]-> Section -[:CONTAINS]-> Clause
+            ref_rows = self._graph.run_cypher(
+                CYPHER_CLAUSE_REFERS_TO,
+                {"seed_iids": frontier_iids, "ns": ns},
+            ).rows
+            sec_to_seed: dict[int, tuple[str, str, int]] = {}
+            sec_iids: list[int] = []
+            for row in ref_rows:
+                s_iid = int(row["sec_iid"])
+                src_name = str(row["src_name"])
+                s_rank = seed_rank_map.get(src_name, len(frontier))
+                prev = sec_to_seed.get(s_iid)
+                if prev is None or s_rank < prev[2]:
+                    sec_to_seed[s_iid] = (src_name, str(row["sec_name"]), s_rank)
+                    if prev is None:
                         sec_iids.append(s_iid)
 
-                if sec_iids:
-                    cont_rows = self._graph.run_cypher(
-                        CYPHER_SECTION_CONTAINS,
-                        {"sec_iids": sec_iids, "ns": ns},
-                    ).rows
-                    cont_rows = sorted(cont_rows, key=lambda r: str(r.get("clause_name", "")))
-                    seen_target_secs: set[int] = set()
-                    for row in cont_rows:
-                        if len(added_this_hop) >= passages_per_hop:
-                            break
-                        s_iid = int(row["sec_iid"])
-                        if s_iid in seen_target_secs:
-                            continue
-                        target_sid = row["clause_name"]
-                        if target_sid in seen_clauses:
-                            continue
-                        seen_target_secs.add(s_iid)
-                        seed_sid, sec_name = sec_to_seed[s_iid]
-                        seen_clauses.add(target_sid)
-                        added_this_hop.append(target_sid)
-                        expanded_ids.append(target_sid)
-                        sec_label = sec_name.split("::sec:")[-1]
-                        paths.append(
-                            GraphPath(
-                                seed_source_id=seed_sid,
-                                target_source_id=target_sid,
-                                hop=hop_idx,
-                                edge_chain=["REFERS_TO", "CONTAINS"],
-                                label=f"{seed_sid} -> REFERS_TO(Sec {sec_label}) -> {target_sid}",
-                            )
-                        )
+            ref_candidates: list[tuple[float, str, GraphPath]] = []
+            if sec_iids:
+                cont_rows = self._graph.run_cypher(
+                    CYPHER_SECTION_CONTAINS,
+                    {"sec_iids": sec_iids, "ns": ns},
+                ).rows
+                best_clause_by_sec: dict[int, tuple[float, str, str]] = {}
+                for row in cont_rows:
+                    s_iid = int(row["sec_iid"])
+                    target_sid = str(row["clause_name"])
+                    if target_sid in seen_clauses:
+                        continue
+                    rel = candidate_scorer(target_sid) if candidate_scorer is not None else 0.0
+                    prev_sec = best_clause_by_sec.get(s_iid)
+                    if prev_sec is None or (rel, target_sid < prev_sec[1]) > (
+                        prev_sec[0],
+                        False,
+                    ):
+                        best_clause_by_sec[s_iid] = (rel, target_sid, target_sid)
+
+                best_ref_by_target: dict[str, tuple[float, GraphPath]] = {}
+                for s_iid, (rel, target_sid, _) in best_clause_by_sec.items():
+                    seed_sid, sec_name, s_rank = sec_to_seed[s_iid]
+                    score = rel + 0.25 - 0.03 * s_rank
+                    sec_label = sec_name.split("::sec:")[-1]
+                    path = GraphPath(
+                        seed_source_id=seed_sid,
+                        target_source_id=target_sid,
+                        hop=hop_idx,
+                        edge_chain=["REFERS_TO", "CONTAINS"],
+                        label=f"{seed_sid} -> REFERS_TO(Sec {sec_label}) -> {target_sid}",
+                    )
+                    existing = best_ref_by_target.get(target_sid)
+                    if existing is None or score > existing[0]:
+                        best_ref_by_target[target_sid] = (score, path)
+
+                ref_candidates = [
+                    (sc, tid, gp) for tid, (sc, gp) in best_ref_by_target.items()
+                ]
+                ref_candidates.sort(key=lambda item: (-item[0], item[1]))
+
+            # 3) Balanced allocation between definitions and cross-references
+            ref_quota = max(1, passages_per_hop // 2) if passages_per_hop >= 2 else 0
+            def_quota = passages_per_hop - ref_quota
+
+            selected: list[tuple[float, str, GraphPath]] = []
+            used_targets: set[str] = set()
+            leftover_def: list[tuple[float, str, GraphPath]] = []
+            leftover_ref: list[tuple[float, str, GraphPath]] = []
+
+            for item in def_candidates:
+                if len(selected) < def_quota and item[1] not in used_targets:
+                    selected.append(item)
+                    used_targets.add(item[1])
+                else:
+                    leftover_def.append(item)
+
+            ref_taken = 0
+            for item in ref_candidates:
+                if ref_taken < ref_quota and item[1] not in used_targets:
+                    selected.append(item)
+                    used_targets.add(item[1])
+                    ref_taken += 1
+                else:
+                    leftover_ref.append(item)
+
+            if len(selected) < passages_per_hop:
+                spill = sorted(
+                    [*leftover_def, *leftover_ref],
+                    key=lambda item: (-item[0], item[1]),
+                )
+                for item in spill:
+                    if len(selected) >= passages_per_hop:
+                        break
+                    if item[1] not in used_targets:
+                        selected.append(item)
+                        used_targets.add(item[1])
+
+            added_this_hop: list[str] = []
+            for _, target_sid, gp in selected:
+                seen_clauses.add(target_sid)
+                added_this_hop.append(target_sid)
+                expanded_ids.append(target_sid)
+                paths.append(gp)
 
             frontier = added_this_hop
 

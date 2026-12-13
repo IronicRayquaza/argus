@@ -109,6 +109,11 @@ class AgreementIndex:
         self.idx_by_sid: dict[str, int] = {
             c.source_id: idx for idx, c in enumerate(self.clauses)
         }
+        term_degrees: dict[str, int] = {}
+        for c in self.clauses:
+            for tid in c.defined_terms_used:
+                term_degrees[tid] = term_degrees.get(tid, 0) + 1
+        self.term_degrees = term_degrees
         self.embeddings = embed_agreement_clauses(parsed, embedder, cache_dir=cache_dir)
         tokenized = [_tokenize_bm25(c.text) or ["empty"] for c in self.clauses]
         self.bm25 = BM25Okapi(tokenized) if tokenized else None
@@ -291,10 +296,18 @@ class AgreementIndex:
         seed_sids = [self.clauses[i].source_id for i in seed_indices]
         retrieval_ms = (time.perf_counter() - t0) * 1000.0
 
+        def _candidate_score(sid: str) -> float:
+            idx = self.idx_by_sid.get(sid)
+            return float(combined[idx]) if idx is not None else 0.0
+
+        max_hub_degree = max(25, int(0.08 * len(self.clauses)))
         expansion = graph.expand_seeds(
             seed_source_ids=seed_sids,
             hops=hops,
             passages_per_hop=passages_per_hop,
+            term_degrees=self.term_degrees,
+            max_hub_degree=max_hub_degree,
+            candidate_scorer=_candidate_score,
         )
 
         path_by_target: dict[str, GraphPath] = {
