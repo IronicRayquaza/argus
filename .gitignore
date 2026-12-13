@@ -26,6 +26,9 @@ build/
 # Local datasets & external data
 data/
 benchmark/data/
+benchmark/cache/embeddings/
+benchmark/cache/parsed/
+.hydradb/
 
 # OS & editors
 .DS_Store
