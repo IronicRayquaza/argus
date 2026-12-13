@@ -272,6 +272,10 @@ def load_library_agreements(
     target_dir = data_dir or DEFAULT_CNLI_DIR
     dev_file = target_dir / "dev.json"
     if not dev_file.exists():
+        bundled_file = Path(__file__).resolve().parent / "bundled_samples.json"
+        if data_dir is None and bundled_file.exists():
+            bundled = json.loads(bundled_file.read_text(encoding="utf-8"))
+            return [dict(item) for item in bundled[: max(1, limit)]]
         return [
             {
                 "agreement_id": "sample_mutual_nda",

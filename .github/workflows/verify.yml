@@ -1,0 +1,42 @@
+name: Verify Argus
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Lint
+        run: uv run ruff check core benchmark app tests
+
+      - name: Unit & API tests
+        run: uv run pytest -v
+
+      - name: Verify committed benchmark results
+        run: |
+          if ls benchmark/results/cnli_*_summary.json >/dev/null 2>&1; then
+            for f in benchmark/results/cnli_*_summary.json; do
+              base=$(basename "$f")
+              split=${base#cnli_}
+              split=${split%_summary.json}
+              uv run python -m benchmark.verify --split "$split"
+            done
+          else
+            echo "No committed summary JSON yet; skipping benchmark.verify"
+          fi

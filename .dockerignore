@@ -1,0 +1,18 @@
+.git/
+.github/
+.venv/
+.hydradb/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
+*.pyc
+Project Idea.md
+Setup and development plan.md
+.env
+.env.*
+data/
+benchmark/data/
+benchmark/cache/embeddings/
+benchmark/cache/parsed/
+benchmark/cache/cnli_parsed/
+tests/
