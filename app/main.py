@@ -234,6 +234,20 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
         if next_assets.exists():
             fastapi_app.mount("/_next", StaticFiles(directory=str(next_assets)), name="next_assets")
 
+        logo_assets = FRONTEND_OUT_DIR / "argus-logo"
+        if logo_assets.exists():
+            fastapi_app.mount(
+                "/argus-logo",
+                StaticFiles(directory=str(logo_assets)),
+                name="logo_assets",
+            )
+            favicon_ico = logo_assets / "favicon.ico"
+            if favicon_ico.exists():
+
+                @fastapi_app.get("/favicon.ico", include_in_schema=False)
+                async def serve_favicon() -> FileResponse:
+                    return FileResponse(favicon_ico)
+
         @fastapi_app.get("/")
         async def serve_index() -> FileResponse:
             return FileResponse(frontend_index)

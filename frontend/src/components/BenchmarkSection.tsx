@@ -93,6 +93,14 @@ const FALLBACK_SUMMARY: BenchmarkSummary = {
 
 const SYSTEM_ORDER = ["vector", "hybrid", "graph_off", "same_budget", "ours"] as const;
 
+const SYSTEM_LABELS: Record<string, string> = {
+  vector: "Standard AI search (vector)",
+  hybrid: "Keyword + AI search (hybrid)",
+  graph_off: "Argus without links (graph_off)",
+  same_budget: "Extra nearby text (same_budget)",
+  ours: "Argus with links (ours)",
+};
+
 export function BenchmarkSection() {
   const [summary, setSummary] = useState<BenchmarkSummary>(FALLBACK_SUMMARY);
 
@@ -117,25 +125,17 @@ export function BenchmarkSection() {
 
   return (
     <section id="benchmark" className="section-gap page-gutter">
-      <div className="grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-12 lg:grid-cols-12">
-        <div className="lg:col-span-5">
+      <div className="grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-12 lg:grid-cols-12 lg:items-end">
+        <div className="lg:col-span-6">
           <h2 className="type-section-heading text-[var(--ink)]">
-            Measured against four baselines under the same model and budget.
+            Tested against four search methods.
           </h2>
         </div>
 
-        <div className="lg:col-span-6 lg:col-start-7">
-          <p className="type-lead max-w-[60ch] text-[var(--ink-muted)]">
-            Every figure below loads directly from{" "}
-            <code className="font-mono-code text-[0.9em] text-[var(--ink)]">
-              benchmark/results/cnli_{summary.split}_summary.json
-            </code>{" "}
-            and is verified in CI. Evaluated on 50 stratified ContractNLI dev examples using{" "}
-            <code className="font-mono-code text-[0.9em] text-[var(--ink)]">
-              openai/gpt-oss-120b
-            </code>{" "}
-            (low reasoning effort, 4,000-token cap); full 2,091-example test evaluation remains
-            locked until higher-tier API quota is enabled.
+        <div className="lg:col-span-5 lg:col-start-8 lg:text-right">
+          <p className="type-lead max-w-[46ch] text-[var(--ink-muted)] lg:ml-auto">
+            Every method uses the exact same AI model and reading limit, loaded straight from our
+            saved test files.
           </p>
         </div>
       </div>
@@ -144,15 +144,15 @@ export function BenchmarkSection() {
         <table className="w-full border-collapse text-left text-[0.9375rem] tabular-nums">
           <thead>
             <tr className="border-b border-[var(--rule)] bg-[var(--bg-paper-soft)] font-heading text-[0.8125rem] font-medium text-[var(--ink-muted)]">
-              <th className="px-4 py-3.5">System</th>
-              <th className="px-4 py-3.5 text-right">N</th>
+              <th className="px-4 py-3.5">Method</th>
+              <th className="px-4 py-3.5 text-right">Questions</th>
               <th className="px-4 py-3.5 text-right">Accuracy</th>
-              <th className="px-4 py-3.5 text-right">Macro-F1</th>
-              <th className="px-4 py-3.5 text-right">Evid. Recall</th>
-              <th className="px-4 py-3.5 text-right">Tokens</th>
-              <th className="px-4 py-3.5 text-right">Ret+Graph p50</th>
-              <th className="px-4 py-3.5">Ours vs Base (95% CI)</th>
-              <th className="px-4 py-3.5 text-right">McNemar p</th>
+              <th className="px-4 py-3.5 text-right">Balance (F1)</th>
+              <th className="px-4 py-3.5 text-right">Evidence Found</th>
+              <th className="px-4 py-3.5 text-right">Words Read</th>
+              <th className="px-4 py-3.5 text-right">Lookup Speed</th>
+              <th className="px-4 py-3.5">Gain vs Method (95% range)</th>
+              <th className="px-4 py-3.5 text-right">Significance (p)</th>
             </tr>
           </thead>
           <tbody>
@@ -162,9 +162,9 @@ export function BenchmarkSection() {
               const comp = summary.comparisons_vs_ours?.[sysName];
               const latMs = (row.retrieval_ms_p50 + row.graph_ms_p50).toFixed(1);
               const ciStr = isOurs
-                ? "baseline target"
+                ? "Argus target"
                 : comp
-                  ? `${comp.delta_pp >= 0 ? "+" : ""}${comp.delta_pp.toFixed(2)} pp [${comp.ci95_low_pp.toFixed(2)}, ${comp.ci95_high_pp.toFixed(2)}]`
+                  ? `${comp.delta_pp >= 0 ? "+" : ""}${comp.delta_pp.toFixed(2)} pts [${comp.ci95_low_pp.toFixed(2)}, ${comp.ci95_high_pp.toFixed(2)}]`
                   : "-";
               const pValStr = isOurs || !comp ? "-" : comp.mcnemar_p.toFixed(4);
 
@@ -175,8 +175,8 @@ export function BenchmarkSection() {
                     isOurs ? "bg-[var(--cobalt-tint)]/55 font-medium" : ""
                   }`}
                 >
-                  <td className="px-4 py-3.5 font-mono-code text-[0.875rem] text-[var(--ink)]">
-                    {sysName}
+                  <td className="px-4 py-3.5 font-heading text-[0.9rem] text-[var(--ink)]">
+                    {SYSTEM_LABELS[sysName] || sysName}
                   </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink-muted)]">{row.n}</td>
                   <td className="px-4 py-3.5 text-right font-heading text-[var(--ink)]">
@@ -186,10 +186,10 @@ export function BenchmarkSection() {
                     {row.macro_f1.toFixed(4)}
                   </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink)]">
-                    {row.evidence_recall_mean.toFixed(4)}
+                    {(row.evidence_recall_mean * 100).toFixed(2)}%
                   </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink-muted)]">
-                    {row.mean_context_tokens.toFixed(1)}
+                    {row.mean_context_tokens.toFixed(0)} tok
                   </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink-muted)]">{latMs} ms</td>
                   <td className="px-4 py-3.5 font-mono-code text-[0.84rem] text-[var(--ink)]">
@@ -207,16 +207,14 @@ export function BenchmarkSection() {
 
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
         <p className="type-small max-w-[72ch] text-[var(--ink-muted)] lg:col-span-8">
-          <strong className="font-heading font-medium text-[var(--ink)]">
-            Course-change note:
-          </strong>{" "}
-          Argus originally targeted MAUD, where graph expansion trailed hybrid RAG on dev (40.0% vs
-          46.0% on n=50). Following our pre-registered Hour-12 rule, we moved the unchanged core
-          pipeline to ContractNLI.
+          <strong className="font-heading font-medium text-[var(--ink)]">Why NDAs:</strong> We
+          first tested merger agreements (MAUD), where our rules helped find more evidence but scored
+          lower than keyword search (40.0% vs 46.0%). Following our pre-set cutoff rule, we switched
+          the exact same tool to NDA reviews (ContractNLI).
         </p>
         <div className="lg:col-span-4 lg:text-right">
           <Link href={SITE_LINKS.benchmark} className="text-link-quiet">
-            <span>Inspect per-question wins, misses, and live /api/verify parity</span>
+            <span>See individual answers &amp; run a live check</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </div>

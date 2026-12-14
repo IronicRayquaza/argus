@@ -55,6 +55,14 @@ interface VerifyResponse {
 
 const SYSTEM_ORDER = ["vector", "hybrid", "graph_off", "same_budget", "ours"] as const;
 
+const SYSTEM_LABELS: Record<string, string> = {
+  vector: "Standard AI search (vector)",
+  hybrid: "Keyword + AI search (hybrid)",
+  graph_off: "Argus without links (graph_off)",
+  same_budget: "Extra nearby text (same_budget)",
+  ours: "Argus with links (ours)",
+};
+
 export function BenchmarkPageClient() {
   const [data, setData] = useState<BenchmarkApiPayload | null>(null);
   const [filter, setFilter] = useState<"all" | "wins" | "misses">("all");
@@ -99,26 +107,24 @@ export function BenchmarkPageClient() {
 
   return (
     <div className="page-gutter pb-16 pt-10">
-      <div className="grid grid-cols-1 gap-8 border-b border-[var(--rule)] pb-10 lg:grid-cols-12">
-        <div className="lg:col-span-5">
+      <div className="grid grid-cols-1 gap-8 border-b border-[var(--rule)] pb-10 lg:grid-cols-12 lg:items-end">
+        <div className="lg:col-span-6">
           <h1 className="type-section-heading text-[var(--ink)]">
-            Every number comes from committed JSON and live HydraDB parity.
+            Every score is saved and verifiable live.
           </h1>
         </div>
-        <div className="lg:col-span-6 lg:col-start-7">
-          <p className="type-lead max-w-[60ch] text-[var(--ink-muted)]">
-            All baselines and Argus share the exact same model (
-            <code className="font-mono-code text-[0.9em]">openai/gpt-oss-120b</code>, low reasoning
-            effort), prompt template, temperature 0, and 4,000-token context cap.
+        <div className="flex flex-col gap-4 lg:col-span-5 lg:col-start-8 lg:items-end lg:text-right">
+          <p className="type-lead max-w-[46ch] text-[var(--ink-muted)]">
+            Every search method uses the exact same AI model and reading budget for a fair test.
           </p>
-          <div className="mt-5 flex flex-wrap gap-6 font-heading text-[0.9375rem]">
+          <div className="flex flex-wrap justify-end gap-6 font-heading text-[0.9375rem]">
             <a
               href={SITE_LINKS.preregistration}
               target="_blank"
               rel="noreferrer"
               className="text-link-quiet"
             >
-              <span>Pre-registration</span>
+              <span>Test rules</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
             <a
@@ -127,7 +133,7 @@ export function BenchmarkPageClient() {
               rel="noreferrer"
               className="text-link-quiet"
             >
-              <span>Reproduction guide</span>
+              <span>How to re-run</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
             <a
@@ -136,7 +142,7 @@ export function BenchmarkPageClient() {
               rel="noreferrer"
               className="text-link-quiet"
             >
-              <span>Engineering challenges</span>
+              <span>Build log</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
           </div>
@@ -148,16 +154,16 @@ export function BenchmarkPageClient() {
         <table className="w-full border-collapse text-left text-[0.9375rem] tabular-nums">
           <thead>
             <tr className="border-b border-[var(--rule)] bg-[var(--bg-paper-soft)] font-heading text-[0.8125rem] font-medium text-[var(--ink-muted)]">
-              <th className="px-4 py-3.5">System</th>
-              <th className="px-4 py-3.5 text-right">N</th>
+              <th className="px-4 py-3.5">Method</th>
+              <th className="px-4 py-3.5 text-right">Questions</th>
               <th className="px-4 py-3.5 text-right">Accuracy</th>
-              <th className="px-4 py-3.5 text-right">Macro-F1</th>
-              <th className="px-4 py-3.5 text-right">Evid. Recall</th>
-              <th className="px-4 py-3.5 text-right">Tokens</th>
-              <th className="px-4 py-3.5 text-right">Ret+Graph p50</th>
+              <th className="px-4 py-3.5 text-right">Balance (F1)</th>
+              <th className="px-4 py-3.5 text-right">Evidence Found</th>
+              <th className="px-4 py-3.5 text-right">Words Read</th>
+              <th className="px-4 py-3.5 text-right">Lookup Speed</th>
               <th className="px-4 py-3.5 text-right">Cost / Q</th>
-              <th className="px-4 py-3.5">Ours vs Base (95% CI)</th>
-              <th className="px-4 py-3.5 text-right">McNemar p</th>
+              <th className="px-4 py-3.5">Gain vs Method (95% range)</th>
+              <th className="px-4 py-3.5 text-right">Significance (p)</th>
             </tr>
           </thead>
           <tbody>
@@ -167,9 +173,9 @@ export function BenchmarkPageClient() {
               const comp = comps[sysName];
               const latMs = (row.retrieval_ms_p50 + row.graph_ms_p50).toFixed(1);
               const ciStr = isOurs
-                ? "baseline target"
+                ? "Argus target"
                 : comp
-                  ? `${comp.delta_pp >= 0 ? "+" : ""}${comp.delta_pp.toFixed(2)} pp [${comp.ci95_low_pp.toFixed(2)}, ${comp.ci95_high_pp.toFixed(2)}]`
+                  ? `${comp.delta_pp >= 0 ? "+" : ""}${comp.delta_pp.toFixed(2)} pts [${comp.ci95_low_pp.toFixed(2)}, ${comp.ci95_high_pp.toFixed(2)}]`
                   : "-";
               return (
                 <tr
@@ -178,15 +184,19 @@ export function BenchmarkPageClient() {
                     isOurs ? "bg-[var(--cobalt-tint)]/55 font-medium" : ""
                   }`}
                 >
-                  <td className="px-4 py-3.5 font-mono-code text-[0.875rem]">{sysName}</td>
+                  <td className="px-4 py-3.5 font-heading text-[0.9rem]">
+                    {SYSTEM_LABELS[sysName] || sysName}
+                  </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink-muted)]">{row.n}</td>
                   <td className="px-4 py-3.5 text-right font-heading">
                     {(row.accuracy * 100).toFixed(2)}%
                   </td>
                   <td className="px-4 py-3.5 text-right">{row.macro_f1.toFixed(4)}</td>
-                  <td className="px-4 py-3.5 text-right">{row.evidence_recall_mean.toFixed(4)}</td>
+                  <td className="px-4 py-3.5 text-right">
+                    {(row.evidence_recall_mean * 100).toFixed(2)}%
+                  </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink-muted)]">
-                    {row.mean_context_tokens.toFixed(1)}
+                    {row.mean_context_tokens.toFixed(0)} tok
                   </td>
                   <td className="px-4 py-3.5 text-right text-[var(--ink-muted)]">{latMs} ms</td>
                   <td className="px-4 py-3.5 text-right font-mono-code text-[0.82rem] text-[var(--ink-muted)]">
@@ -202,7 +212,7 @@ export function BenchmarkPageClient() {
             {keys.length === 0 && (
               <tr>
                 <td colSpan={10} className="px-4 py-8 text-center text-[var(--ink-muted)]">
-                  Loading committed results from /api/benchmark...
+                  Loading saved results...
                 </td>
               </tr>
             )}
@@ -210,19 +220,15 @@ export function BenchmarkPageClient() {
         </table>
       </div>
 
-      {/* Live /api/verify parity */}
+      {/* Live /api/verify check */}
       <section className="mt-14 grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-10 lg:grid-cols-12">
         <div className="lg:col-span-5">
-          <h2 className="type-item-heading text-[var(--ink)]">Live HydraDB passage parity</h2>
+          <h2 className="type-item-heading text-[var(--ink)]">Verify results live</h2>
         </div>
         <div className="space-y-4 lg:col-span-6 lg:col-start-7">
           <p className="type-body text-[var(--ink-muted)]">
-            Re-runs <code className="font-mono-code text-[0.9em]">retrieve_ours</code> live in
-            HydraDB on loaded agreements and asserts every returned passage ID matches{" "}
-            <code className="font-mono-code text-[0.9em]">
-              cnli_{data?.split || "dev50"}_ours.json
-            </code>
-            .
+            Re-runs Argus live against the database and confirms it pulls the exact same contract
+            clauses recorded in our saved results.
           </p>
           <button
             type="button"
@@ -230,19 +236,18 @@ export function BenchmarkPageClient() {
             onClick={runVerify}
             className="btn-primary"
           >
-            {verifying ? "Checking HydraDB parity..." : "Run /api/verify parity check"}
+            {verifying ? "Checking database..." : "Run live check"}
           </button>
 
           {verifyState && (
             <div className="rounded-[10px] border border-[var(--rule)] bg-[var(--bg-surface)] p-4 font-mono-code text-[0.84rem]">
-              Status:{" "}
+              Result:{" "}
               <strong className="text-[var(--cobalt)]">
                 {verifyState.status.toUpperCase()}
               </strong>{" "}
               {typeof verifyState.checked === "number" && (
                 <span>
-                  ({verifyState.matched || 0}/{verifyState.checked} matched on split{" "}
-                  {verifyState.split || "-"})
+                  ({verifyState.matched || 0}/{verifyState.checked} clauses matched)
                 </span>
               )}
               {verifyState.reason && (
@@ -253,31 +258,37 @@ export function BenchmarkPageClient() {
         </div>
       </section>
 
-      {/* Stratified Wins & Misses */}
+      {/* Sample right and wrong answers */}
       <section className="mt-14 border-t border-[var(--rule)] pt-10">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-5">
             <h2 className="type-item-heading text-[var(--ink)]">
-              Stratified predictions (wins and misses)
+              Sample questions (right and wrong)
             </h2>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-4 lg:col-span-6 lg:col-start-7">
             <p className="type-small text-[var(--ink-muted)]">
-              Drawn directly from recorded predictions without cherry-picking.
+              Real test answers including mistakes — nothing cherry-picked.
             </p>
             <div className="flex gap-2">
-              {(["all", "wins", "misses"] as const).map((f) => (
+              {(
+                [
+                  ["all", "All"],
+                  ["wins", "Right"],
+                  ["misses", "Wrong"],
+                ] as const
+              ).map(([key, label]) => (
                 <button
-                  key={f}
+                  key={key}
                   type="button"
-                  onClick={() => setFilter(f)}
-                  className={`cursor-pointer rounded-[9px] border px-3 py-1 font-heading text-[0.82rem] capitalize ${
-                    filter === f
+                  onClick={() => setFilter(key)}
+                  className={`cursor-pointer rounded-[9px] border px-3 py-1 font-heading text-[0.82rem] ${
+                    filter === key
                       ? "border-[var(--cobalt)] bg-[var(--cobalt-tint)] text-[var(--cobalt)]"
                       : "border-[var(--rule)] bg-[var(--bg-surface)] text-[var(--ink-muted)]"
                   }`}
                 >
-                  {f}
+                  {label}
                 </button>
               ))}
             </div>
@@ -294,22 +305,22 @@ export function BenchmarkPageClient() {
                 {s.example_id}
               </div>
               <div className="font-mono-code text-[0.82rem] text-[var(--ink-muted)] lg:col-span-4">
-                Gold: <span className="text-[var(--ink)]">{s.gold_answer}</span> · Pred:{" "}
+                Expected: <span className="text-[var(--ink)]">{s.gold_answer}</span> · Argus:{" "}
                 <span className="text-[var(--ink)]">{s.pred_answer}</span>
               </div>
               <div className="font-mono-code text-[0.78rem] text-[var(--ink-muted)] lg:col-span-3">
-                Passages: {s.passage_ids.length} · Graph paths: {s.graph_paths.length}
+                Clauses read: {s.passage_ids.length} · Links used: {s.graph_paths.length}
               </div>
               <div className="font-mono-code inline-flex items-center gap-1.5 text-[0.82rem] lg:col-span-2 lg:justify-end">
                 {s.correct ? (
                   <span className="inline-flex items-center gap-1 text-[var(--cobalt)]">
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    WIN
+                    RIGHT
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-[var(--ink-muted)]">
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    MISS
+                    WRONG
                   </span>
                 )}
               </div>

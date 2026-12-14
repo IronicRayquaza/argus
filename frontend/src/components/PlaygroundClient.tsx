@@ -1,7 +1,16 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, CornerDownRight, GitBranch, Upload } from "lucide-react";
+import { driver } from "driver.js";
+import "driver.js/dist/driver.css";
+import {
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
+  GitBranch,
+  HelpCircle,
+  Upload,
+} from "lucide-react";
 
 interface AgreementSummary {
   agreement_id: string;
@@ -205,6 +214,7 @@ export function PlaygroundClient() {
   const [defFilter, setDefFilter] = useState("");
   const [selectedTermId, setSelectedTermId] = useState<string>("");
   const [highlightedClauseId, setHighlightedClauseId] = useState<string>("");
+  const tourAutoStartedRef = useRef(false);
 
   const selectAgreement = useCallback(async (id: string) => {
     reportStopRef.current = true;
@@ -450,38 +460,123 @@ export function PlaygroundClient() {
   const activeDef =
     filteredDefs.find((d) => d.term_id === selectedTermId) || filteredDefs[0] || null;
 
+  const startTour = useCallback(() => {
+    setTab("compare");
+    const tour = driver({
+      showProgress: true,
+      animate: true,
+      onDestroyed: () => {
+        try {
+          window.localStorage.setItem("argus_playground_tour_v1", "1");
+        } catch {
+          // Ignore storage errors in restricted browsing contexts.
+        }
+      },
+      steps: [
+        {
+          element: "#tour-agreements",
+          popover: {
+            title: "1. Pick a contract",
+            description:
+              "Start with any sample NDA here, or switch contracts anytime.",
+          },
+        },
+        {
+          element: "#tour-upload-btn",
+          popover: {
+            title: "2. Or upload your own file",
+            description:
+              "Upload a digital .pdf, plain text, or HTML contract — or load our built-in sample NDA.",
+          },
+        },
+        {
+          element: "#tour-tabs",
+          popover: {
+            title: "3. Four ways to inspect",
+            description:
+              "Ask questions side-by-side, run a 17-point NDA check, look up defined terms, or read the full contract.",
+          },
+        },
+        {
+          element: "#tour-compare-form",
+          popover: {
+            title: "4. Ask a question",
+            description:
+              "Pick a sample question or type your own. Keep the comparison box checked to see what standard AI search misses.",
+          },
+        },
+        {
+          element: "#tour-run-btn",
+          popover: {
+            title: "5. Run the check",
+            description:
+              "Finds matching clauses, follows linked definitions, and shows exact clickable citations.",
+          },
+        },
+      ],
+    });
+    tour.drive();
+  }, []);
+
+  useEffect(() => {
+    if (tourAutoStartedRef.current || agreements.length === 0) return;
+    try {
+      if (window.localStorage.getItem("argus_playground_tour_v1") === "1") {
+        tourAutoStartedRef.current = true;
+        return;
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+    tourAutoStartedRef.current = true;
+    const timer = window.setTimeout(() => {
+      startTour();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [agreements.length, startTour]);
+
   return (
     <div className="page-gutter pb-16 pt-10">
       <div className="grid grid-cols-1 gap-6 border-b border-[var(--rule)] pb-8 lg:grid-cols-12 lg:items-end">
-        <div className="lg:col-span-5">
+        <div className="lg:col-span-6">
           <h1 className="type-section-heading text-[var(--ink)]">
-            Trace any agreement&apos;s clause and definition graph live.
+            Try Argus on any contract.
           </h1>
         </div>
-        <div className="lg:col-span-6 lg:col-start-7">
-          <p className="type-lead max-w-[60ch] text-[var(--ink-muted)]">
-            Select a loaded ContractNLI NDA or upload plain text / EDGAR HTML. Compare Argus&apos;s
-            HydraDB walk side-by-side against flat Vector RAG, run the 17-point review, or inspect
-            every defined term usage.
+        <div className="flex flex-col gap-3 lg:col-span-5 lg:col-start-8 lg:items-end lg:text-right">
+          <p className="type-lead max-w-[46ch] text-[var(--ink-muted)]">
+            Compare Argus against standard AI search, run the 17-point check, or jump directly to
+            source clauses.
           </p>
-          <p className="font-mono-code mt-4 text-[0.8rem] text-[var(--ink-muted)]">
-            {health
-              ? `HydraDB: ${health.hydradb ? `live (${health.namespace})` : "offline (hybrid fallback)"} | Model: ${health.model_id}`
-              : waking
-                ? "Waking container and initializing HydraDB..."
-                : "Checking backend health..."}
-          </p>
+          <div className="flex flex-wrap items-center justify-end gap-4">
+            <span className="font-mono-code text-[0.78rem] text-[var(--ink-muted)]">
+              {health
+                ? `Database: ${health.hydradb ? "connected" : "fallback mode"} · AI: ${health.model_id}`
+                : waking
+                  ? "Waking server..."
+                  : "Checking server..."}
+            </span>
+            <button
+              type="button"
+              onClick={startTour}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border border-[var(--cobalt)] bg-[var(--cobalt-tint)] px-3 py-1.5 font-heading text-[0.84rem] font-medium text-[var(--cobalt)] transition-colors hover:bg-[var(--cobalt)] hover:text-[#FAF9F5]"
+            >
+              <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Start tour</span>
+            </button>
+          </div>
         </div>
       </div>
 
       <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
         {/* Left rail: Agreements + Upload */}
-        <aside className="space-y-6 lg:col-span-4">
+        <aside id="tour-agreements" className="space-y-6 lg:col-span-4">
           <div className="flex items-center justify-between border-b border-[var(--rule)] pb-3">
             <h2 className="font-heading text-[0.95rem] font-medium text-[var(--ink)]">
               Agreements ({agreements.length})
             </h2>
             <button
+              id="tour-upload-btn"
               type="button"
               onClick={() => setUploadOpen((v) => !v)}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border border-[var(--rule)] bg-[var(--bg-surface)] px-3 py-1.5 font-heading text-[0.82rem] font-medium text-[var(--ink)] hover:border-[var(--cobalt)] hover:text-[var(--cobalt)]"
@@ -580,13 +675,13 @@ export function PlaygroundClient() {
               </p>
             )}
 
-            <div className="mt-5 flex flex-wrap gap-6" role="tablist">
+            <div id="tour-tabs" className="mt-5 flex flex-wrap gap-6" role="tablist">
               {(
                 [
-                  ["compare", "Compare vs Vector RAG"],
-                  ["report", "17-Point Clause Report"],
-                  ["definitions", `Definition Explorer (${detail?.defined_term_count || 0})`],
-                  ["reader", `Document Reader (${detail?.clause_count || 0})`],
+                  ["compare", "Ask & Compare"],
+                  ["report", "17-Point Check"],
+                  ["definitions", `Definitions (${detail?.defined_term_count || 0})`],
+                  ["reader", `Full Contract (${detail?.clause_count || 0})`],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -623,7 +718,7 @@ export function PlaygroundClient() {
                 ))}
               </div>
 
-              <form onSubmit={handleRunQuery} className="space-y-3">
+              <form id="tour-compare-form" onSubmit={handleRunQuery} className="space-y-3">
                 <textarea
                   rows={3}
                   value={question}
@@ -639,7 +734,7 @@ export function PlaygroundClient() {
                         checked={compareMode}
                         onChange={(e) => setCompareMode(e.target.checked)}
                       />
-                      <span>Compare side-by-side vs Vector RAG</span>
+                      <span>Compare with standard AI search</span>
                     </label>
                     <label className="inline-flex cursor-pointer items-center gap-2">
                       <input
@@ -647,15 +742,43 @@ export function PlaygroundClient() {
                         checked={useLiveAsk}
                         onChange={(e) => setUseLiveAsk(e.target.checked)}
                       />
-                      <span>Use Live LLM when configured ($0 extractive fallback)</span>
+                      <span>Use live AI answer (shows matching clauses if off)</span>
                     </label>
                   </div>
 
-                  <button type="submit" disabled={asking || !activeId} className="btn-primary">
-                    {asking ? "Running HydraDB walk..." : "Run query"}
+                  <button
+                    id="tour-run-btn"
+                    type="submit"
+                    disabled={asking || !activeId}
+                    className="btn-primary"
+                  >
+                    {asking ? "Checking contract..." : "Ask Argus"}
                   </button>
                 </div>
               </form>
+
+              {!compareResult && !askResult && !asking && (
+                <div className="rounded-[10px] border border-[var(--rule)] bg-[var(--bg-surface)] p-5">
+                  <p className="font-heading text-[0.95rem] font-medium text-[var(--ink)]">
+                    Quick start
+                  </p>
+                  <div className="mt-2 grid grid-cols-1 gap-3 text-[0.86rem] text-[var(--ink-muted)] sm:grid-cols-3">
+                    <p>
+                      <strong className="font-mono-code text-[var(--cobalt)]">01</strong> Pick a
+                      sample NDA on the left or upload a .pdf / .txt file.
+                    </p>
+                    <p>
+                      <strong className="font-mono-code text-[var(--cobalt)]">02</strong> Click{" "}
+                      <span className="text-[var(--ink)]">Ask Argus</span> to compare standard AI
+                      search vs Argus side-by-side.
+                    </p>
+                    <p>
+                      <strong className="font-mono-code text-[var(--cobalt)]">03</strong> Click any
+                      clause ID to jump right to it in Full Contract.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {askError && (
                 <p className="rounded-[9px] border border-[var(--rule)] bg-[var(--bg-paper-soft)] p-3 text-[0.88rem] text-[var(--ink)]">
@@ -680,7 +803,7 @@ export function PlaygroundClient() {
                     <div className="rounded-[10px] border border-[var(--rule)] bg-[var(--bg-surface)] p-4">
                       <div className="flex items-center justify-between border-b border-[var(--rule)] pb-2.5">
                         <span className="font-heading text-[0.95rem] font-medium text-[var(--ink-muted)]">
-                          Flat Vector RAG (top_k=2)
+                          Standard AI search
                         </span>
                         <span className="font-mono-code text-[0.76rem] text-[var(--ink-muted)]">
                           {compareResult.vector.retrieval_ms} ms ·{" "}
@@ -718,7 +841,7 @@ export function PlaygroundClient() {
                       <div className="flex items-center justify-between border-b border-[var(--rule)] pb-2.5">
                         <span className="inline-flex items-center gap-1.5 font-heading text-[0.95rem] font-medium text-[var(--cobalt)]">
                           <GitBranch className="h-4 w-4" aria-hidden="true" />
-                          <span>Argus (HydraDB Graph Walk)</span>
+                          <span>Argus (follows contract links)</span>
                         </span>
                         <span className="font-mono-code text-[0.76rem] text-[var(--cobalt)]">
                           {compareResult.ours.retrieval_ms} + {compareResult.ours.graph_ms} ms ·{" "}
@@ -836,8 +959,7 @@ export function PlaygroundClient() {
             <div className="mt-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <p className="type-small max-w-[54ch] text-[var(--ink-muted)]">
-                  Runs all 17 NDA hypotheses through hybrid retrieval + HydraDB 1-hop graph walks.
-                  Cached NDA verdicts replay at $0.
+                  Checks all 17 standard NDA points using linked clauses. Saved results load at $0.
                 </p>
                 <div className="flex flex-wrap gap-3">
                   <button
@@ -846,7 +968,7 @@ export function PlaygroundClient() {
                     onClick={() => handleRunReport(false)}
                     className="btn-primary"
                   >
-                    {reportLoading ? "Running..." : "Run report ($0 cache)"}
+                    {reportLoading ? "Running..." : "Load saved report ($0)"}
                   </button>
                   <button
                     type="button"
@@ -854,7 +976,7 @@ export function PlaygroundClient() {
                     onClick={() => handleRunReport(true)}
                     className="cursor-pointer rounded-[10px] border border-[var(--rule)] bg-[var(--bg-surface)] px-4 py-2 font-heading text-[0.9rem] font-medium text-[var(--ink)] hover:border-[var(--cobalt)]"
                   >
-                    {liveProgress ? liveProgress : "Run live analysis"}
+                    {liveProgress ? liveProgress : "Score missing live"}
                   </button>
                   {liveProgress && (
                     <button

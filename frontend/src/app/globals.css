@@ -157,3 +157,53 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* driver.js Paper & Cobalt Ink overrides */
+.driver-popover {
+  background-color: var(--bg-surface) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--cobalt) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 12px 32px rgba(14, 17, 22, 0.14) !important;
+  padding: 1.1rem 1.2rem !important;
+  font-family: var(--font-roboto), system-ui, sans-serif !important;
+}
+
+.driver-popover-title {
+  font-family: var(--font-geist-sans), system-ui, sans-serif !important;
+  font-weight: 500 !important;
+  font-size: 1rem !important;
+  color: var(--ink) !important;
+}
+
+.driver-popover-description {
+  color: var(--ink-muted) !important;
+  font-size: 0.9rem !important;
+  line-height: 1.5 !important;
+  margin-top: 0.4rem !important;
+}
+
+.driver-popover-progress-text {
+  font-family: var(--font-geist-mono), monospace !important;
+  font-size: 0.78rem !important;
+  color: var(--ink-muted) !important;
+}
+
+.driver-popover-footer button {
+  border-radius: 8px !important;
+  font-family: var(--font-geist-sans), system-ui, sans-serif !important;
+  font-weight: 500 !important;
+  text-shadow: none !important;
+}
+
+.driver-popover-next-btn {
+  background-color: var(--cobalt) !important;
+  color: #FAF9F5 !important;
+  border: 1px solid var(--cobalt) !important;
+}
+
+.driver-popover-prev-btn {
+  background-color: var(--bg-paper) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--rule) !important;
+}

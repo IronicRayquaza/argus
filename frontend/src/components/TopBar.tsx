@@ -15,34 +15,14 @@ export function TopBar() {
       <div className="page-gutter flex h-16 items-center justify-between gap-6">
         <Link
           href={SITE_LINKS.home}
-          className="flex items-center gap-3 font-heading text-[1.0625rem] font-medium tracking-[-0.02em] text-[var(--ink)]"
+          aria-label="Argus home"
+          className="inline-flex items-center py-1"
         >
-          <svg
-            width="28"
-            height="14"
-            viewBox="0 0 28 14"
-            fill="none"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <rect
-              x="0.75"
-              y="4.75"
-              width="4.5"
-              height="4.5"
-              rx="1"
-              stroke="#0E1116"
-              strokeWidth="1.2"
-            />
-            <path
-              d="M5.5 7C10.5 7 11.5 2.5 14.5 2.5C17.5 2.5 18 11.5 21 11.5C22.8 11.5 23.2 7 24.5 7"
-              stroke="#1E40AF"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-            />
-            <rect x="23" y="4.75" width="4.5" height="4.5" rx="1" fill="#1E40AF" />
-          </svg>
-          <span>Argus</span>
+          <img
+            src="/argus-logo/argus-logo.svg"
+            alt="Argus"
+            className="h-6 w-auto sm:h-7"
+          />
         </Link>
 
         <nav
