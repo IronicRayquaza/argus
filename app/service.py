@@ -480,6 +480,38 @@ class ArgusService:
             "items": rows,
         }
 
+    def _answer_from_retrieval(
+        self,
+        clean_q: str,
+        ret: RetrievalOutput,
+        *,
+        live: bool,
+    ) -> tuple[str, str, float]:
+        if live and self.llm.api_key:
+            self.spend_guard.check_budget()
+            ctx_blocks = "\n\n".join(
+                f"[{p.source_id}] (Section {p.section_num}, {p.origin}): {p.text}"
+                for p in ret.passages
+            )
+            qa_prompt = (
+                "Answer the legal review question using ONLY the contract clauses below. "
+                "Cite supporting clause IDs in square brackets like [clause_id]. "
+                "If the clauses do not address the question, state that clearly.\n\n"
+                f"CLAUSES:\n{ctx_blocks}\n\nQUESTION: {clean_q}\nANSWER:"
+            )
+            try:
+                answer_text, cost_usd, _, _, _ = self.llm.ask_freeform(qa_prompt)
+                self.spend_guard.record(cost_usd)
+                return answer_text, "llm", cost_usd
+            except Exception as exc:
+                return (
+                    _build_extractive_answer(clean_q, ret.passages, f"LLM unavailable: {exc}"),
+                    "extractive",
+                    0.0,
+                )
+        note = "live=false" if not live else "LLM_API_KEY not configured"
+        return _build_extractive_answer(clean_q, ret.passages, note), "extractive", 0.0
+
     def ask_question(
         self,
         agreement_id: str,
@@ -497,34 +529,9 @@ class ArgusService:
             raise ValueError("Question cannot be empty.")
 
         ret = self._retrieve(item, clean_q)
-        mode = "extractive"
-        cost_usd = 0.0
-        answer_text = ""
-
         if live and self.llm.api_key:
             self.rate_limiter.check_and_record(client_ip)
-            self.spend_guard.check_budget()
-            ctx_blocks = "\n\n".join(
-                f"[{p.source_id}] (Section {p.section_num}, {p.origin}): {p.text}"
-                for p in ret.passages
-            )
-            qa_prompt = (
-                "Answer the legal review question using ONLY the contract clauses below. "
-                "Cite supporting clause IDs in square brackets like [clause_id]. "
-                "If the clauses do not address the question, state that clearly.\n\n"
-                f"CLAUSES:\n{ctx_blocks}\n\nQUESTION: {clean_q}\nANSWER:"
-            )
-            try:
-                answer_text, cost_usd, _, _, _ = self.llm.ask_freeform(qa_prompt)
-                self.spend_guard.record(cost_usd)
-                mode = "llm"
-            except Exception as exc:
-                answer_text = _build_extractive_answer(
-                    clean_q, ret.passages, f"LLM unavailable: {exc}"
-                )
-        else:
-            note = "live=false" if not live else "LLM_API_KEY not configured"
-            answer_text = _build_extractive_answer(clean_q, ret.passages, note)
+        answer_text, mode, cost_usd = self._answer_from_retrieval(clean_q, ret, live=live)
 
         return {
             "agreement_id": item.agreement_id,
@@ -538,6 +545,63 @@ class ArgusService:
             "total_tokens": ret.total_tokens,
             "graph_paths": [p.path for p in ret.passages if p.path],
             "passages": [_serialize_passage(p) for p in ret.passages],
+        }
+
+    def compare_question(
+        self,
+        agreement_id: str,
+        question: str,
+        *,
+        live: bool = False,
+        client_ip: str = "local",
+    ) -> dict[str, Any]:
+        """Compare flat Vector RAG vs Argus HydraDB retrieval side-by-side on one question."""
+        item = self.agreements.get(agreement_id)
+        if item is None:
+            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        clean_q = question.strip()
+        if not clean_q:
+            raise ValueError("Question cannot be empty.")
+
+        vec_ret = item.index.retrieve_vector(clean_q, top_k=2, token_budget=4000)
+        ours_ret = self._retrieve(item, clean_q)
+        vector_ids = {p.source_id for p in vec_ret.passages}
+        added_by_graph_ids = [
+            p.source_id for p in ours_ret.passages if p.source_id not in vector_ids
+        ]
+
+        if live and self.llm.api_key:
+            self.rate_limiter.check_and_record(client_ip)
+        vec_ans, vec_mode, vec_cost = self._answer_from_retrieval(clean_q, vec_ret, live=live)
+        ours_ans, ours_mode, ours_cost = self._answer_from_retrieval(clean_q, ours_ret, live=live)
+        active_mode = "llm" if "llm" in {vec_mode, ours_mode} else "extractive"
+
+        return {
+            "agreement_id": item.agreement_id,
+            "question": clean_q,
+            "mode": active_mode,
+            "model_id": self.llm.model_id if active_mode == "llm" else "extractive",
+            "graph_active": bool(self.graph is not None and item.graph_ingested),
+            "added_by_graph_ids": added_by_graph_ids,
+            "vector": {
+                "answer": vec_ans,
+                "mode": vec_mode,
+                "cost_usd": round(vec_cost, 6),
+                "retrieval_ms": round(vec_ret.retrieval_ms, 2),
+                "graph_ms": 0.0,
+                "total_tokens": vec_ret.total_tokens,
+                "passages": [_serialize_passage(p) for p in vec_ret.passages],
+            },
+            "ours": {
+                "answer": ours_ans,
+                "mode": ours_mode,
+                "cost_usd": round(ours_cost, 6),
+                "retrieval_ms": round(ours_ret.retrieval_ms, 2),
+                "graph_ms": round(ours_ret.graph_ms, 2),
+                "total_tokens": ours_ret.total_tokens,
+                "graph_paths": [p.path for p in ours_ret.passages if p.path],
+                "passages": [_serialize_passage(p) for p in ours_ret.passages],
+            },
         }
 
     def _find_summary_path(self) -> tuple[str, Path] | tuple[None, None]:

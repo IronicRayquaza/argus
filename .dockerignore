@@ -16,3 +16,6 @@ benchmark/cache/embeddings/
 benchmark/cache/parsed/
 benchmark/cache/cnli_parsed/
 tests/
+frontend/node_modules/
+frontend/.next/
+frontend/out/

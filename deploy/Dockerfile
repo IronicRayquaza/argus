@@ -1,3 +1,11 @@
+FROM node:22-alpine AS frontend-builder
+
+WORKDIR /frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM ghcr.io/hydra-db/hydradb:0.5.0
 
 USER root
@@ -16,6 +24,7 @@ COPY core/ ./core/
 COPY app/ ./app/
 COPY benchmark/ ./benchmark/
 COPY deploy/start.sh ./deploy/start.sh
+COPY --from=frontend-builder /frontend/out ./frontend/out
 
 RUN python3 -m venv /argus/.venv \
     && /argus/.venv/bin/pip install --no-cache-dir .

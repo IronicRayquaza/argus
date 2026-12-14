@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+:root {
+  --bg-paper: #F4F2EC;
+  --bg-paper-soft: #ECE9DF;
+  --bg-surface: #FAF9F5;
+  --ink: #0E1116;
+  --ink-muted: #4A5260;
+  --rule: #D8D3C6;
+  --cobalt: #1E40AF;
+  --cobalt-bright: #3B63D6;
+  --cobalt-tint: #DCE6FF;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--bg-paper);
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-paper);
+  color: var(--ink);
+  font-family: var(--font-roboto), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
+}
+
+.page-gutter {
+  padding-inline: clamp(1.125rem, 2.6vw, 3rem);
+}
+
+.section-gap {
+  margin-top: clamp(5.5rem, 8.8vw, 10rem);
+}
+
+.font-heading {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+.font-serif-italic {
+  font-family: var(--font-roboto-serif), Georgia, serif;
+  font-style: italic;
+}
+
+.font-mono-code {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+.type-page-title {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: clamp(2.4rem, 4.95vw, 6.5rem);
+  font-weight: 500;
+  letter-spacing: -0.042em;
+  line-height: 1.03;
+  text-wrap: balance;
+}
+
+.type-section-heading {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: clamp(1.75rem, 2.9vw, 3.75rem);
+  font-weight: 500;
+  letter-spacing: -0.032em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+
+.type-item-heading {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: clamp(1.3rem, 1.65vw, 2.1rem);
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.type-row-label {
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: clamp(1.125rem, 1.32vw, 1.55rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.type-lead {
+  font-size: clamp(1rem, calc(1.25vw - 1px), 1.4375rem);
+  line-height: 1.55;
+}
+
+.type-body {
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.type-small {
+  font-size: 0.9375rem;
+  line-height: 1.55;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  background-color: var(--cobalt);
+  color: #FAF9F5;
+  border-radius: 10px;
+  padding: 0.8rem 1.35rem;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  box-shadow: 0 2px 8px rgba(14, 17, 22, 0.08);
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.btn-primary:hover {
+  background-color: var(--cobalt-bright);
+}
+
+.btn-primary:active {
+  transform: translateY(1px);
+}
+
+.text-link-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--ink);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 5px;
+  transition: color 150ms ease, text-decoration-color 150ms ease;
+}
+
+.text-link-quiet:hover {
+  color: var(--cobalt);
+  text-decoration-color: var(--cobalt);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

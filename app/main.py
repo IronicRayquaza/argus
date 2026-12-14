@@ -18,6 +18,7 @@ from .service import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+FRONTEND_OUT_DIR = Path(__file__).resolve().parent.parent / "frontend" / "out"
 
 
 class UploadJsonRequest(BaseModel):
@@ -159,6 +160,26 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
         except (RateLimitExceededError, SpendCapExceededError) as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
+    @fastapi_app.post("/api/agreements/{agreement_id}/compare")
+    async def compare_question(
+        agreement_id: str,
+        body: AskRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        try:
+            return _svc(request).compare_question(
+                agreement_id,
+                body.question,
+                live=body.live,
+                client_ip=_client_ip(request),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (RateLimitExceededError, SpendCapExceededError) as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+
     @fastapi_app.get("/api/benchmark")
     async def benchmark_results(request: Request) -> dict[str, Any]:
         return _svc(request).get_benchmark_results()
@@ -171,6 +192,37 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
 
     if STATIC_DIR.exists():
         fastapi_app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+        @fastapi_app.get("/workbench")
+        async def serve_workbench() -> FileResponse:
+            return FileResponse(STATIC_DIR / "index.html")
+
+    frontend_index = FRONTEND_OUT_DIR / "index.html"
+    if frontend_index.exists():
+        next_assets = FRONTEND_OUT_DIR / "_next"
+        if next_assets.exists():
+            fastapi_app.mount("/_next", StaticFiles(directory=str(next_assets)), name="next_assets")
+
+        @fastapi_app.get("/")
+        async def serve_index() -> FileResponse:
+            return FileResponse(frontend_index)
+
+        playground_index = FRONTEND_OUT_DIR / "playground" / "index.html"
+        if playground_index.exists():
+
+            @fastapi_app.get("/playground")
+            @fastapi_app.get("/playground/")
+            async def serve_playground() -> FileResponse:
+                return FileResponse(playground_index)
+
+        benchmark_index = FRONTEND_OUT_DIR / "benchmark" / "index.html"
+        if benchmark_index.exists():
+
+            @fastapi_app.get("/benchmark")
+            @fastapi_app.get("/benchmark/")
+            async def serve_benchmark_page() -> FileResponse:
+                return FileResponse(benchmark_index)
+    elif STATIC_DIR.exists():
 
         @fastapi_app.get("/")
         async def serve_index() -> FileResponse:

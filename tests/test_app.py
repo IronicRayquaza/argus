@@ -264,6 +264,28 @@ def test_benchmark_and_verify_parity_pass_and_fail(tmp_path: Path) -> None:
     assert bad_verify.json()["status"] == "fail"
 
 
+def test_compare_endpoint_returns_vector_and_ours_delta(tmp_path: Path) -> None:
+    svc = _make_isolated_service(tmp_path)
+    client = TestClient(create_app(svc))
+    ag_id = svc.list_agreements()[0]["agreement_id"]
+
+    res = client.post(
+        f"/api/agreements/{ag_id}/compare",
+        json={"question": "May Receiving Party retain one archival copy?", "live": False},
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["mode"] == "extractive"
+    assert len(payload["vector"]["passages"]) >= 1
+    assert len(payload["ours"]["passages"]) >= 1
+    assert isinstance(payload["added_by_graph_ids"], list)
+    vec_ids = {p["source_id"] for p in payload["vector"]["passages"]}
+    expected_added = [
+        p["source_id"] for p in payload["ours"]["passages"] if p["source_id"] not in vec_ids
+    ]
+    assert payload["added_by_graph_ids"] == expected_added
+
+
 def test_rate_limiter_enforces_window() -> None:
     clock = [100.0]
     limiter = RateLimiter(max_per_min=2, window_sec=60.0, time_fn=lambda: clock[0])
