@@ -1,5 +1,7 @@
 # Argus — Graph-Augmented Agreement Review on HydraDB & SelfGraph
 
+**Live Demo:** [https://argus-wwwa.onrender.com/](https://argus-wwwa.onrender.com/) · **Playground:** [/playground/](https://argus-wwwa.onrender.com/playground/) · **Benchmark:** [/benchmark/](https://argus-wwwa.onrender.com/benchmark/) · **Go-to-Market:** [docs/GO_TO_MARKET.md](docs/GO_TO_MARKET.md)
+
 **Argus** parses commercial agreements (NDAs and merger agreements) into sections, clauses, defined terms, and cross-references, stores that structure in **HydraDB** (`0.5.0`) through **SelfGraph** (`0.3.0`), and combines hybrid retrieval (BM25 + local ONNX embeddings) with anchored 1-hop graph walks so every clause verdict shows the exact graph path and source passages behind it.
 
 Both the **live web product** (`app/`) and the **benchmark harness** (`benchmark/`) execute the exact same `core/` library.
@@ -63,6 +65,7 @@ Measured locally with `docker stats --no-stream` under `--memory=512m --cpus=1` 
 
 ### Render Blueprint Deployment
 
+- **Live Deployment:** [https://argus-wwwa.onrender.com/](https://argus-wwwa.onrender.com/)
 - [render.yaml](render.yaml) configures a free Docker web service (`healthCheckPath: /healthz`, `ARGUS_NAMESPACE=argus-cnli`, `ARGUS_DAILY_SPEND_CAP_USD=2.0`). Set `LLM_API_KEY` in the Render dashboard when creating the Blueprint.
 - First load on Render's free tier may take ~45–60 seconds while HydraDB initializes if the service has slept. Setting GitHub repository variable `RENDER_DEMO_URL` activates [.github/workflows/keep-awake.yml](.github/workflows/keep-awake.yml) (`*/10 * * * *`).
 
