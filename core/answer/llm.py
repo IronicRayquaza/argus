@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -28,6 +29,9 @@ class LLMResponse:
     cost_usd: float
     latency_ms: float
     cached: bool
+
+
+_TRY_AGAIN_RE = re.compile(r"try again in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)s", re.IGNORECASE)
 
 
 def _cache_key(
@@ -60,7 +64,8 @@ class CachedLLMClient:
         disable_thinking: bool | None = None,
         reasoning_effort: str | None = None,
         min_interval_sec: float | None = None,
-        max_retries: int = 5,
+        max_retries: int | None = None,
+        max_retry_delay_sec: float | None = None,
     ) -> None:
         self.model_id = model_id or os.environ.get("LLM_MODEL", "mistral-small-2603")
         self.base_url = base_url or os.environ.get(
@@ -103,7 +108,23 @@ class CachedLLMClient:
             if min_interval_sec is not None
             else float(os.environ.get("LLM_MIN_INTERVAL_SEC", "0.0"))
         )
-        self.max_retries = max(1, max_retries)
+        env_retries = os.environ.get("LLM_MAX_RETRIES", "").strip()
+        resolved_retries = (
+            max_retries
+            if max_retries is not None
+            else int(env_retries)
+            if env_retries
+            else 5
+        )
+        self.max_retries = max(1, resolved_retries)
+        env_max_delay = os.environ.get("LLM_MAX_RETRY_DELAY_SEC", "").strip()
+        self.max_retry_delay_sec = (
+            max_retry_delay_sec
+            if max_retry_delay_sec is not None
+            else float(env_max_delay)
+            if env_max_delay
+            else 65.0
+        )
         self._lock = threading.Lock()
         self._rate_lock = threading.Lock()
         self._last_call_ts: float = 0.0
@@ -158,18 +179,22 @@ class CachedLLMClient:
             self._last_call_ts = time.monotonic()
 
     @staticmethod
-    def _retry_delay(exc: Exception, attempt: int) -> float:
+    def _retry_delay(exc: Exception, attempt: int, max_delay: float = 65.0) -> float:
         base = float(2**attempt)
+        hinted = 0.0
         resp = getattr(exc, "response", None)
         headers = getattr(resp, "headers", None) if resp is not None else None
         if headers:
             raw_ra = headers.get("retry-after") or headers.get("Retry-After")
             if raw_ra is not None:
-                try:
-                    return min(65.0, max(float(raw_ra) + 1.0, base))
-                except ValueError:
-                    pass
-        return min(65.0, base)
+                with contextlib.suppress(ValueError):
+                    hinted = max(hinted, float(raw_ra) + 1.0)
+        match = _TRY_AGAIN_RE.search(str(exc))
+        if match:
+            mins = float(match.group(1) or 0.0)
+            secs = float(match.group(2) or 0.0)
+            hinted = max(hinted, mins * 60.0 + secs + 1.0)
+        return min(max_delay, max(base, hinted))
 
     def _create_with_retry(self, client: Any, kwargs: dict[str, Any]) -> Any:
         from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
@@ -186,7 +211,14 @@ class CachedLLMClient:
                     raise
                 last_exc = exc
             if attempt + 1 < self.max_retries:
-                time.sleep(self._retry_delay(last_exc, attempt))
+                delay = self._retry_delay(last_exc, attempt, max_delay=self.max_retry_delay_sec)
+                if delay >= 30.0:
+                    print(
+                        f"[llm] rate-limited, sleeping {delay:.1f}s "
+                        f"(attempt {attempt + 1}/{self.max_retries})",
+                        flush=True,
+                    )
+                time.sleep(delay)
         assert last_exc is not None
         raise last_exc
 

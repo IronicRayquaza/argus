@@ -8,14 +8,16 @@ Both the **live web product** (`app/`) and the **benchmark harness** (`benchmark
 
 All metrics below are generated directly from `benchmark/results/cnli_*_summary.json` via `python -m benchmark.verify --sync-readme` (paired 10,000-resample bootstrap 95% confidence intervals and exact two-sided McNemar p-values).
 
-Current committed/cached run (`dev200_n30`, model `openai/gpt-oss-20b`, `LLM_REASONING_EFFORT=low`, retrieval `top_k=2`, `alpha=0.5`, `hops=1`, `passages_per_hop=2`, `token_budget=4000`); full 200-example `dev200` across all 5 systems is queued and running:
+Primary 5-system evaluation (`dev50` stratified slice across all 3 classes: `24` `Entailment`, `22` `NotMentioned`, `4` `Contradiction`; model `openai/gpt-oss-120b`, `LLM_REASONING_EFFORT=low`, `top_k=2`, `alpha=0.5`, `hops=1`, `passages_per_hop=2`, `token_budget=4000`):
 
 <!-- ARGUS_RESULTS_START -->
 | System | N | Accuracy | Macro-F1 | Evid. Recall | Tokens | Ret+Graph p50 (ms) | Cost/Q ($) | Ours vs Base (95% CI) | McNemar p |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
-| `hybrid` | 30 | 56.67% | 0.4621 | 0.7389 | 338.2 | 0.5 | $0.000093 | +10.00 pp [+0.00, +20.00] | 0.2500 |
-| `graph_off` | 30 | 56.67% | 0.4621 | 0.7389 | 338.2 | 0.6 | $0.000093 | +10.00 pp [+0.00, +20.00] | 0.2500 |
-| `ours` | 30 | 66.67% | 0.5176 | 0.8379 | 550.0 | 20.3 | $0.000120 | baseline target | - |
+| `vector` | 50 | 68.00% | 0.5967 | 0.6943 | 351.0 | 0.3 | $0.000097 | +20.00 pp [+8.00, +32.00] | 0.0063 |
+| `hybrid` | 50 | 86.00% | 0.7775 | 0.8683 | 376.9 | 1.3 | $0.000099 | +2.00 pp [+0.00, +6.00] | 1.0000 |
+| `graph_off` | 50 | 86.00% | 0.7775 | 0.8683 | 376.9 | 0.6 | $0.000099 | +2.00 pp [+0.00, +6.00] | 1.0000 |
+| `same_budget` | 50 | 86.00% | 0.7762 | 0.9528 | 682.3 | 1.4 | $0.000132 | +2.00 pp [-6.00, +10.00] | 1.0000 |
+| `ours` | 50 | 88.00% | 0.7924 | 0.8932 | 597.6 | 20.9 | $0.000124 | baseline target | - |
 <!-- ARGUS_RESULTS_END -->
 
 See [benchmark/README.md](benchmark/README.md) for reproduction from a fresh clone (`$0` cache replay or `LIVE=1`), and [benchmark/PREREGISTRATION.md](benchmark/PREREGISTRATION.md) for the pre-registered rules and Hour-12 amendment.
@@ -35,7 +37,7 @@ Agreement (.txt / EDGAR HTML)
 ## Course Changes & Pre-registration Transparency
 
 - **Hour-12 Kill Check (`MAUD` → `ContractNLI`)**: Under the pre-registered Hour-12 gate (`benchmark/PREREGISTRATION.md`), `ours` needed at least a `+5.0` percentage point accuracy lead over `hybrid` on MAUD `dev`. On `MAUD` `dev200_n50` (`openai/gpt-oss-20b`), `ours` scored `40.0%` vs `hybrid` `46.0%` (`-6.0 pp`), even though graph expansion improved evidence recall (`0.6364` vs `0.5317`). Per the pre-registered fallback rule, we switched to **ContractNLI** reusing the exact same `core/` parser, HydraDB graph builder, and retrieval engine, after adding a generic single-level NDA header fallback to `core/parser/agreement_parser.py`.
-- **LLM Provider Switch**: Started with DeepSeek/Mistral config in `.env` and switched before Hour-12 freeze to Groq `openai/gpt-oss-20b` (`LLM_REASONING_EFFORT=low`) so every baseline and `ours` run uses identical model settings (`temperature=0.0`, `seed=42`, same prompt and 4,000-token context budget).
+- **LLM Provider Switch**: Started with DeepSeek/Mistral config in `.env`, tested Groq `openai/gpt-oss-20b` (`dev200_n30`, `+10.00 pp` over `hybrid`), and aligned all 5 systems on Groq `openai/gpt-oss-120b` (`dev50`, `LLM_REASONING_EFFORT=low`, `temperature=0.0`, `seed=42`, same prompt and 4,000-token context budget) after hitting the 200k TPD cap on `20b`.
 - Full engineering log: [docs/CHALLENGES.md](docs/CHALLENGES.md).
 
 ## Product & 512 MB Container Deployment
@@ -77,7 +79,7 @@ Target buyers for contract review where defined-term and cross-reference provena
 
 ## Limitations
 
-- **Evaluation scope**: Current committed summary covers `dev200_n30` (`n=30`, 3 systems: `hybrid`, `graph_off`, `ours`); full 200-example `dev200` (`5` systems) is running under Groq free-tier rate limits (`16s/request`), and the ContractNLI `test` split (`2,091` examples) has not been touched (`test_lock.json` remains clean until freeze).
+- **Evaluation scope**: Primary committed 5-system summary covers the balanced `dev50` slice (`n=50`, `openai/gpt-oss-120b`); an earlier `dev200_n30` slice (`n=30`, `openai/gpt-oss-20b`, 3 systems) is also preserved in `benchmark/results/`. Under Groq free tier's 200k tokens/day cap per model, running all 5 systems on the full 2,091-example `test` split (`test.json` remains untouched) requires a higher-limit API tier.
 - **Document formats**: Supports plain text and EDGAR HTML; scanned PDFs requiring OCR are out of scope.
 - **Public demo confidentiality**: Do **not** upload confidential agreements to the hosted demo; third-party free-tier inference providers may log API requests under their terms.
 - **Render free-tier disk**: Container restarts wipe `/tmp/hydradb/store`, so uploaded agreements are ephemeral while the bundled library reloads on boot.

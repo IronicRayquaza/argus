@@ -31,11 +31,22 @@ jobs:
       - name: Verify committed benchmark results
         run: |
           if ls benchmark/results/cnli_*_summary.json >/dev/null 2>&1; then
+            PRIMARY=""
+            for candidate in test dev200 dev dev50 dev200_n30; do
+              if [ -f "benchmark/results/cnli_${candidate}_summary.json" ]; then
+                PRIMARY="$candidate"
+                break
+              fi
+            done
             for f in benchmark/results/cnli_*_summary.json; do
               base=$(basename "$f")
               split=${base#cnli_}
               split=${split%_summary.json}
-              uv run python -m benchmark.verify --split "$split"
+              if [ "$split" = "$PRIMARY" ]; then
+                uv run python -m benchmark.verify --split "$split"
+              else
+                uv run python -m benchmark.verify --split "$split" --readme ""
+              fi
             done
           else
             echo "No committed summary JSON yet; skipping benchmark.verify"
