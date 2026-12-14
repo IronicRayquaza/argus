@@ -51,17 +51,42 @@ The 3-page Next.js product (`/`, `/playground/`, `/benchmark/`) and FastAPI serv
 3. **Upload Agreement**: Upload text-layer `.pdf` (via `pypdf`, up to `2 MB`), `.txt`, or EDGAR `.html` (up to `512 KB`), or paste raw text, serialized through a single-upload ingest lock into HydraDB.
 4. **Full Contract Reader, Definition Explorer & Live Parity**: Click any citation to read it in the full contract view, browse extracted `DefinedTerm` usages across clauses, inspect committed benchmark results, and run `GET /api/verify` to verify live HydraDB retrieval parity.
 
-### Local Quickstart
+### Getting Started (4 Paths)
 
+**Prerequisites:** `Python 3.12+` and [`uv`](https://docs.astral.sh/uv/) (for tests/benchmark), `Docker` (only for `make demo` or HydraDB benchmark ingestion), `Node 22+` (only if editing `frontend/`).
+
+#### 1. Try it live (zero setup)
+Open **[https://argus-wwwa.onrender.com/playground/](https://argus-wwwa.onrender.com/playground/)** — explore the 5 pre-loaded NDAs, run the 17-point checklist, compare Vector vs. Argus side-by-side, or upload a redacted PDF/TXT/HTML agreement. *(Cold start on Render's free tier may take ~45–60s if sleeping.)*
+
+#### 2. Run locally in Docker (1 command, no API key required)
 ```bash
-uv sync --extra dev
-make test                            # Unit & API tests (pytest)
-make eval                            # Re-run all 5 benchmark systems from cache ($0 API cost)
-make verify                          # Verify zero drift between benchmark JSON and README.md
-make demo                            # Builds and runs the 512 MB HydraDB+FastAPI container on :8080
+git clone https://github.com/PrathamS1/argus.git && cd argus
+make demo
 ```
+Open **`http://127.0.0.1:8080`** (HydraDB + FastAPI + Next.js static UI pre-loaded with 5 agreements in extractive/cached `$0` mode). To enable live LLM calls inside the demo container, copy `.env.example` to `.env`, set `LLM_API_KEY`, and pass `--env-file .env` to `docker run`. Stop anytime with `make stop-demo`.
 
 Measured locally with `docker stats --no-stream` under `--memory=512m --cpus=1` with the full Next.js static export + FastAPI + HydraDB: **`201.2 MiB / 512 MiB` (`39.29%`), `1.24%` CPU** across 5 pre-loaded agreements plus live queries and reports.
+
+#### 3. Run unit & API tests + verify committed numbers (no Docker, no dataset, no API key)
+```bash
+uv sync --extra dev
+make test                            # Runs full pytest unit & FastAPI suite
+make verify                          # Verifies zero drift between benchmark JSON and README.md
+```
+
+#### 4. Reproduce the full benchmark (`$0` cache replay or `LIVE=1`)
+1. Download the [ContractNLI dataset](https://stanfordnlp.github.io/contract-nli) (`dev.json` & `test.json`).
+2. Configure `.env`: `cp .env.example .env` and set `CONTRACTNLI_DATA_DIR` to your extracted dataset directory (add `LLM_API_KEY` only if passing `LIVE=1`).
+3. Start HydraDB, ingest the dev graph, and run all 5 systems from the committed cache:
+   ```bash
+   make -C benchmark setup-db
+   make -C benchmark graph-dev
+   make eval                          # Replays all 5 systems from benchmark/cache/llm/ at $0 API cost
+   make verify                        # Checks prediction JSONs, summary stats, and README.md parity
+   ```
+
+#### Local development without Docker
+With HydraDB running (`make -C benchmark setup-db`), run `uv run uvicorn app.main:app --reload` on `:8000` and `cd frontend && npm install && npm run dev` on `:3000`.
 
 ### Render Blueprint Deployment
 
