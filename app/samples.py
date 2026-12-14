@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import io
 import json
 import os
 import re
@@ -237,6 +238,28 @@ def load_nda_hypotheses(data_dir: Path | None = None) -> list[dict[str, str]]:
             }
         )
     return out
+
+
+def extract_pdf_text(raw_bytes: bytes) -> str:
+    """Extract text from a digital PDF upload using pypdf."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        raise ValueError(f"Could not parse PDF file: {exc}") from exc
+
+    pages: list[str] = []
+    for page in reader.pages:
+        page_text = (page.extract_text() or "").strip()
+        if page_text:
+            pages.append(page_text)
+    combined = "\n\n".join(pages).strip()
+    if not combined:
+        raise ValueError(
+            "Uploaded PDF contains no extractable text (scanned PDFs require OCR)."
+        )
+    return combined
 
 
 def strip_html_to_text(raw: str) -> str:

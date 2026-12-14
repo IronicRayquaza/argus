@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import socket
 from pathlib import Path
@@ -8,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.main import create_app
 from app.samples import BUILTIN_SAMPLE_NDA, NDA_HYPOTHESES
@@ -119,6 +122,7 @@ def test_healthz_and_sample_agreements_and_definitions(tmp_path: Path) -> None:
     assert detail.status_code == 200
     detail_json = detail.json()
     assert len(detail_json["sections"]) >= 4
+    assert all(len(s["clauses"]) >= 1 for s in detail_json["sections"])
     term_names = {d["name"] for d in detail_json["definitions"]}
     assert "Confidential Information" in term_names
     ci_term = next(d for d in detail_json["definitions"] if d["name"] == "Confidential Information")
@@ -284,6 +288,61 @@ def test_compare_endpoint_returns_vector_and_ours_delta(tmp_path: Path) -> None:
         p["source_id"] for p in payload["ours"]["passages"] if p["source_id"] not in vec_ids
     ]
     assert payload["added_by_graph_ids"] == expected_added
+
+
+def _make_sample_pdf_bytes(text: str) -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    font_ref = writer._add_object(font)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+    )
+    safe_text = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = DecodedStreamObject()
+    stream.set_data(f"BT /F1 11 Tf 72 720 Td ({safe_text}) Tj ET".encode("latin-1"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_pdf_upload_and_single_hypothesis_report_endpoint(tmp_path: Path) -> None:
+    svc = _make_isolated_service(tmp_path)
+    client = TestClient(create_app(svc))
+
+    pdf_bytes = _make_sample_pdf_bytes(
+        "Section 1. Definitions. Confidential Information means technical data and source code."
+    )
+    res_pdf = client.post(
+        "/api/agreements/upload",
+        data={"title": "Uploaded PDF NDA"},
+        files={"file": ("sample_nda.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert res_pdf.status_code == 200
+    ag_id = res_pdf.json()["agreement"]["agreement_id"]
+
+    item_res = client.post(
+        f"/api/agreements/{ag_id}/report/{NDA_HYPOTHESES[0]['id']}",
+        json={"live": False},
+    )
+    assert item_res.status_code == 200
+    item_json = item_res.json()
+    assert item_json["hypothesis_id"] == NDA_HYPOTHESES[0]["id"]
+    assert item_json["answer"] == "Uncached"
+    assert len(item_json["passages"]) >= 1
+
+    bad_item = client.post(
+        f"/api/agreements/{ag_id}/report/nda-999",
+        json={"live": False},
+    )
+    assert bad_item.status_code == 404
 
 
 def test_rate_limiter_enforces_window() -> None:

@@ -377,6 +377,15 @@ class ArgusService:
                 "section_num": s.section_num,
                 "title": s.title,
                 "clause_count": len(s.clause_ids),
+                "clauses": [
+                    {
+                        "source_id": c.source_id,
+                        "clause_index": c.clause_index,
+                        "text": c.text,
+                    }
+                    for cid in s.clause_ids
+                    if (c := clauses_by_id.get(cid)) is not None
+                ],
             }
             for s in item.parsed.sections
         ]
@@ -399,6 +408,57 @@ class ArgusService:
             )
         return item.index.retrieve_hybrid(query, top_k=2, alpha=0.5, token_budget=4000)
 
+    def _evaluate_hypothesis(
+        self,
+        item: LoadedAgreement,
+        hyp: dict[str, str],
+        *,
+        live: bool,
+    ) -> dict[str, Any]:
+        question = format_hypothesis_question(hyp["short_desc"], hyp["hypothesis"])
+        ret = self._retrieve(item, hyp["hypothesis"])
+        prompt = build_prompt(question, CNLI_CHOICES, ret.passages)
+        pids = [p.source_id for p in ret.passages]
+
+        answer = "Uncached"
+        rationale = "No cached verdict for this prompt; score live to evaluate via LLM."
+        cited: list[str] = []
+        cached = False
+        cost_usd = 0.0
+        try:
+            if live:
+                self.spend_guard.check_budget()
+            resp = self.llm.complete(prompt, choices=CNLI_CHOICES, passage_ids=pids, live=live)
+            answer = resp.answer or "Unparsed"
+            rationale = resp.rationale
+            cited = resp.cited_source_ids
+            cached = resp.cached
+            cost_usd = resp.cost_usd
+            if not resp.cached:
+                self.spend_guard.record(cost_usd)
+        except SpendCapExceededError:
+            raise
+        except RuntimeError as exc:
+            if "Cache miss" not in str(exc):
+                rationale = f"LLM error: {exc}"
+        except Exception as exc:
+            rationale = f"LLM error: {exc}"
+
+        return {
+            "hypothesis_id": hyp["id"],
+            "short_desc": hyp["short_desc"],
+            "hypothesis": hyp["hypothesis"],
+            "answer": answer,
+            "rationale": rationale,
+            "cited_source_ids": cited,
+            "cached": cached,
+            "cost_usd": round(cost_usd, 6),
+            "retrieval_ms": round(ret.retrieval_ms, 2),
+            "graph_ms": round(ret.graph_ms, 2),
+            "graph_paths": [p.path for p in ret.passages if p.path],
+            "passages": [_serialize_passage(p) for p in ret.passages],
+        }
+
     def run_report(
         self,
         agreement_id: str,
@@ -415,59 +475,11 @@ class ArgusService:
             self.rate_limiter.check_and_record(client_ip)
             self.spend_guard.check_budget()
 
-        rows: list[dict[str, Any]] = []
-        total_cost = 0.0
-        cached_hits = 0
-
-        for hyp in self.hypotheses:
-            question = format_hypothesis_question(hyp["short_desc"], hyp["hypothesis"])
-            ret = self._retrieve(item, hyp["hypothesis"])
-            prompt = build_prompt(question, CNLI_CHOICES, ret.passages)
-            pids = [p.source_id for p in ret.passages]
-
-            answer = "Uncached"
-            rationale = "No cached verdict for this prompt; run Live Analysis to score via LLM."
-            cited: list[str] = []
-            cached = False
-            cost_usd = 0.0
-            try:
-                if live:
-                    self.spend_guard.check_budget()
-                resp = self.llm.complete(prompt, choices=CNLI_CHOICES, passage_ids=pids, live=live)
-                answer = resp.answer or "Unparsed"
-                rationale = resp.rationale
-                cited = resp.cited_source_ids
-                cached = resp.cached
-                cost_usd = resp.cost_usd
-                if resp.cached:
-                    cached_hits += 1
-                else:
-                    total_cost += cost_usd
-                    self.spend_guard.record(cost_usd)
-            except SpendCapExceededError:
-                raise
-            except RuntimeError as exc:
-                if "Cache miss" not in str(exc):
-                    rationale = f"LLM error: {exc}"
-            except Exception as exc:
-                rationale = f"LLM error: {exc}"
-
-            rows.append(
-                {
-                    "hypothesis_id": hyp["id"],
-                    "short_desc": hyp["short_desc"],
-                    "hypothesis": hyp["hypothesis"],
-                    "answer": answer,
-                    "rationale": rationale,
-                    "cited_source_ids": cited,
-                    "cached": cached,
-                    "cost_usd": round(cost_usd, 6),
-                    "retrieval_ms": round(ret.retrieval_ms, 2),
-                    "graph_ms": round(ret.graph_ms, 2),
-                    "graph_paths": [p.path for p in ret.passages if p.path],
-                    "passages": [_serialize_passage(p) for p in ret.passages],
-                }
-            )
+        rows = [
+            self._evaluate_hypothesis(item, hyp, live=live) for hyp in self.hypotheses
+        ]
+        cached_hits = sum(1 for row in rows if row["cached"])
+        total_cost = sum(float(row["cost_usd"]) for row in rows if not row["cached"])
 
         return {
             "agreement_id": item.agreement_id,
@@ -479,6 +491,28 @@ class ArgusService:
             "graph_active": bool(self.graph is not None and item.graph_ingested),
             "items": rows,
         }
+
+    def run_report_item(
+        self,
+        agreement_id: str,
+        hypothesis_id: str,
+        *,
+        live: bool = True,
+        client_ip: str = "local",
+    ) -> dict[str, Any]:
+        """Evaluate a single hypothesis row for progressive UI scoring."""
+        item = self.agreements.get(agreement_id)
+        if item is None:
+            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        hyp = next((h for h in self.hypotheses if h["id"] == hypothesis_id), None)
+        if hyp is None:
+            raise KeyError(f"Unknown hypothesis_id: {hypothesis_id}")
+
+        if live:
+            self.rate_limiter.check_and_record(client_ip)
+            self.spend_guard.check_budget()
+
+        return self._evaluate_hypothesis(item, hyp, live=live)
 
     def _answer_from_retrieval(
         self,

@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .samples import extract_pdf_text
 from .service import (
     MAX_UPLOAD_BYTES,
     ArgusService,
@@ -19,6 +20,7 @@ from .service import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 FRONTEND_OUT_DIR = Path(__file__).resolve().parent.parent / "frontend" / "out"
+MAX_PDF_UPLOAD_BYTES = 2_000_000
 
 
 class UploadJsonRequest(BaseModel):
@@ -95,14 +97,23 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
             uploaded = form.get("file")
             if uploaded is not None and hasattr(uploaded, "read"):
                 raw_bytes = await uploaded.read()
-                if len(raw_bytes) > MAX_UPLOAD_BYTES:
+                filename = str(getattr(uploaded, "filename", "") or "")
+                is_pdf = filename.lower().endswith(".pdf") or raw_bytes.lstrip().startswith(b"%PDF")
+                limit = MAX_PDF_UPLOAD_BYTES if is_pdf else MAX_UPLOAD_BYTES
+                if len(raw_bytes) > limit:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"File exceeds {MAX_UPLOAD_BYTES} byte limit.",
+                        detail=f"File exceeds {limit} byte limit.",
                     )
-                raw_text = raw_bytes.decode("utf-8", errors="replace")
-                if not title and getattr(uploaded, "filename", None):
-                    title = Path(str(uploaded.filename)).stem
+                if is_pdf:
+                    try:
+                        raw_text = extract_pdf_text(raw_bytes)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                else:
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+                if not title and filename:
+                    title = Path(filename).stem
             else:
                 raw_text = str(form.get("text") or "")
         else:
@@ -132,6 +143,26 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
         try:
             return _svc(request).run_report(
                 agreement_id,
+                live=req.live,
+                client_ip=_client_ip(request),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (RateLimitExceededError, SpendCapExceededError) as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+    @fastapi_app.post("/api/agreements/{agreement_id}/report/{hypothesis_id}")
+    async def run_report_item(
+        agreement_id: str,
+        hypothesis_id: str,
+        request: Request,
+        body: ReportRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body if body is not None else ReportRequest(live=True)
+        try:
+            return _svc(request).run_report_item(
+                agreement_id,
+                hypothesis_id,
                 live=req.live,
                 client_ip=_client_ip(request),
             )

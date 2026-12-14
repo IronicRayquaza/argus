@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, CornerDownRight, GitBranch, Upload } from "lucide-react";
 
 interface AgreementSummary {
@@ -32,7 +32,22 @@ interface DefinitionEntry {
   usages: DefinitionUsage[];
 }
 
+interface SectionClause {
+  source_id: string;
+  clause_index: number;
+  text: string;
+}
+
+interface SectionDetail {
+  section_id: string;
+  section_num: string;
+  title: string;
+  clause_count: number;
+  clauses: SectionClause[];
+}
+
 interface AgreementDetail extends AgreementSummary {
+  sections: SectionDetail[];
   definitions: DefinitionEntry[];
 }
 
@@ -116,7 +131,7 @@ interface HealthResponse {
   live_llm_configured: boolean;
 }
 
-type WorkspaceTab = "compare" | "report" | "definitions";
+type WorkspaceTab = "compare" | "report" | "definitions" | "reader";
 
 const PRESET_QUESTIONS = [
   "Can Receiving Party share Confidential Information with employees or advisors?",
@@ -181,18 +196,25 @@ export function PlaygroundClient() {
   const [report, setReport] = useState<ReportResponse | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
+  const [liveProgress, setLiveProgress] = useState("");
+  const [scoringHypId, setScoringHypId] = useState<string | null>(null);
   const [openDrawers, setOpenDrawers] = useState<Record<string, boolean>>({});
+  const reportStopRef = useRef(false);
 
-  // Definition Explorer state
+  // Definition Explorer & Document Reader state
   const [defFilter, setDefFilter] = useState("");
   const [selectedTermId, setSelectedTermId] = useState<string>("");
+  const [highlightedClauseId, setHighlightedClauseId] = useState<string>("");
 
   const selectAgreement = useCallback(async (id: string) => {
+    reportStopRef.current = true;
     setActiveId(id);
     setCompareResult(null);
     setAskResult(null);
     setReport(null);
+    setLiveProgress("");
     setOpenDrawers({});
+    setHighlightedClauseId("");
     try {
       const d = await fetchJson<AgreementDetail>(`/api/agreements/${encodeURIComponent(id)}`);
       setDetail(d);
@@ -201,6 +223,22 @@ export function PlaygroundClient() {
       setDetail(null);
     }
   }, []);
+
+  const jumpToClause = useCallback((sourceId: string) => {
+    setHighlightedClauseId(sourceId);
+    setTab("reader");
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "reader" || !highlightedClauseId) return;
+    const id = requestAnimationFrame(() => {
+      document.getElementById(`clause-${highlightedClauseId}`)?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [tab, highlightedClauseId]);
 
   const loadAll = useCallback(
     async (preferId?: string) => {
@@ -272,26 +310,104 @@ export function PlaygroundClient() {
 
   async function handleRunReport(live: boolean) {
     if (!activeId) return;
+    reportStopRef.current = false;
     setReportLoading(true);
     setReportError("");
+    setLiveProgress("");
     try {
-      const res = await fetchJson<ReportResponse>(
+      const baseRes = await fetchJson<ReportResponse>(
         `/api/agreements/${encodeURIComponent(activeId)}/report`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ live }),
+          body: JSON.stringify({ live: false }),
         }
       );
-      setReport(res);
-      const firstWithPath = res.items.find((i) => i.graph_paths.length > 0);
+      setReport(baseRes);
+      const firstWithPath = baseRes.items.find((i) => i.graph_paths.length > 0);
       if (firstWithPath) {
         setOpenDrawers({ [firstWithPath.hypothesis_id]: true });
+      }
+
+      if (!live) return;
+
+      const uncached = baseRes.items.filter((i) => i.answer === "Uncached");
+      let working = baseRes;
+      for (let idx = 0; idx < uncached.length; idx++) {
+        if (reportStopRef.current) break;
+        const target = uncached[idx];
+        setScoringHypId(target.hypothesis_id);
+        setLiveProgress(`Scoring live ${idx + 1}/${uncached.length} (${target.short_desc})...`);
+        const updatedRow = await fetchJson<ReportItem>(
+          `/api/agreements/${encodeURIComponent(activeId)}/report/${encodeURIComponent(
+            target.hypothesis_id
+          )}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ live: true }),
+          }
+        );
+        const nextItems = working.items.map((row) =>
+          row.hypothesis_id === updatedRow.hypothesis_id ? updatedRow : row
+        );
+        const nextCached = nextItems.filter((r) => r.cached).length;
+        const nextCost = nextItems.reduce(
+          (acc, r) => acc + (r.cached ? 0 : Number(r.cost_usd || 0)),
+          0
+        );
+        working = {
+          ...working,
+          cached_hits: nextCached,
+          live_cost_usd: Number(nextCost.toFixed(6)),
+          items: nextItems,
+        };
+        setReport(working);
       }
     } catch (err) {
       setReportError(err instanceof Error ? err.message : "Report failed");
     } finally {
+      setScoringHypId(null);
+      setLiveProgress("");
       setReportLoading(false);
+    }
+  }
+
+  async function handleScoreOne(hypothesisId: string) {
+    if (!activeId) return;
+    setScoringHypId(hypothesisId);
+    setReportError("");
+    try {
+      const updatedRow = await fetchJson<ReportItem>(
+        `/api/agreements/${encodeURIComponent(activeId)}/report/${encodeURIComponent(
+          hypothesisId
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ live: true }),
+        }
+      );
+      setReport((prev) => {
+        if (!prev) return prev;
+        const nextItems = prev.items.map((row) =>
+          row.hypothesis_id === updatedRow.hypothesis_id ? updatedRow : row
+        );
+        return {
+          ...prev,
+          cached_hits: nextItems.filter((r) => r.cached).length,
+          live_cost_usd: Number(
+            nextItems
+              .reduce((acc, r) => acc + (r.cached ? 0 : Number(r.cost_usd || 0)), 0)
+              .toFixed(6)
+          ),
+          items: nextItems,
+        };
+      });
+    } catch (err) {
+      setReportError(err instanceof Error ? err.message : "Live scoring failed");
+    } finally {
+      setScoringHypId(null);
     }
   }
 
@@ -404,7 +520,7 @@ export function PlaygroundClient() {
               />
               <input
                 type="file"
-                accept=".txt,.html,.htm,.md"
+                accept=".pdf,.txt,.html,.htm,.md"
                 onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                 className="w-full text-[0.82rem] text-[var(--ink-muted)]"
               />
@@ -412,7 +528,7 @@ export function PlaygroundClient() {
                 rows={5}
                 value={uploadText}
                 onChange={(e) => setUploadText(e.target.value)}
-                placeholder="Paste plain text or EDGAR HTML (up to 512 KB)..."
+                placeholder="Paste plain text or EDGAR HTML (or attach a .pdf above)..."
                 className="w-full rounded-[8px] border border-[var(--rule)] bg-[var(--bg-paper)] px-3 py-2 text-[0.85rem]"
               />
               <button type="submit" disabled={uploading} className="btn-primary w-full justify-center">
@@ -470,6 +586,7 @@ export function PlaygroundClient() {
                   ["compare", "Compare vs Vector RAG"],
                   ["report", "17-Point Clause Report"],
                   ["definitions", `Definition Explorer (${detail?.defined_term_count || 0})`],
+                  ["reader", `Document Reader (${detail?.clause_count || 0})`],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -580,9 +697,14 @@ export function PlaygroundClient() {
                             className="rounded-[8px] border border-[var(--rule)] bg-[var(--bg-paper)] p-3 text-[0.82rem]"
                           >
                             <div className="font-mono-code flex justify-between text-[0.74rem] text-[var(--ink-muted)]">
-                              <span>
+                              <button
+                                type="button"
+                                onClick={() => jumpToClause(p.source_id)}
+                                title="Open in Document Reader"
+                                className="cursor-pointer text-[var(--cobalt)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--cobalt)]"
+                              >
                                 {p.source_id} · Sec {p.section_num}
-                              </span>
+                              </button>
                               <span>{p.score.toFixed(3)}</span>
                             </div>
                             <p className="mt-1.5 text-[var(--ink)]">{p.text}</p>
@@ -637,9 +759,14 @@ export function PlaygroundClient() {
                               }`}
                             >
                               <div className="font-mono-code flex flex-wrap justify-between gap-2 text-[0.74rem]">
-                                <span className="text-[var(--ink)]">
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToClause(p.source_id)}
+                                  title="Open in Document Reader"
+                                  className="cursor-pointer text-[var(--cobalt)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--cobalt)]"
+                                >
                                   {p.source_id} · Sec {p.section_num}
-                                </span>
+                                </button>
                                 <span className="text-[var(--cobalt)]">
                                   {addedByGraph ? `+ added via ${p.origin}` : p.origin} (
                                   {p.score.toFixed(3)})
@@ -687,9 +814,14 @@ export function PlaygroundClient() {
                         key={p.source_id}
                         className="rounded-[8px] border border-[var(--rule)] bg-[var(--bg-paper)] p-3 text-[0.82rem]"
                       >
-                        <div className="font-mono-code text-[0.74rem] text-[var(--ink-muted)]">
+                        <button
+                          type="button"
+                          onClick={() => jumpToClause(p.source_id)}
+                          title="Open in Document Reader"
+                          className="font-mono-code cursor-pointer text-[0.74rem] text-[var(--cobalt)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--cobalt)]"
+                        >
                           {p.source_id} · Sec {p.section_num} ({p.origin})
-                        </div>
+                        </button>
                         <p className="mt-1 text-[var(--ink)]">{p.text}</p>
                       </div>
                     ))}
@@ -722,8 +854,19 @@ export function PlaygroundClient() {
                     onClick={() => handleRunReport(true)}
                     className="cursor-pointer rounded-[10px] border border-[var(--rule)] bg-[var(--bg-surface)] px-4 py-2 font-heading text-[0.9rem] font-medium text-[var(--ink)] hover:border-[var(--cobalt)]"
                   >
-                    Run live analysis
+                    {liveProgress ? liveProgress : "Run live analysis"}
                   </button>
+                  {liveProgress && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        reportStopRef.current = true;
+                      }}
+                      className="cursor-pointer rounded-[10px] border border-[var(--rule)] bg-[var(--bg-paper-soft)] px-3 py-2 font-heading text-[0.85rem] text-[var(--ink)]"
+                    >
+                      Stop
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -769,7 +912,19 @@ export function PlaygroundClient() {
                                   </p>
                                 </td>
                                 <td className="px-4 py-3 font-mono-code text-[0.8rem] text-[var(--cobalt)]">
-                                  {row.answer}
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span>{row.answer}</span>
+                                    {row.answer === "Uncached" && (
+                                      <button
+                                        type="button"
+                                        disabled={scoringHypId !== null}
+                                        onClick={() => handleScoreOne(row.hypothesis_id)}
+                                        className="cursor-pointer rounded-[7px] border border-[var(--rule)] bg-[var(--bg-paper)] px-2 py-0.5 font-heading text-[0.74rem] text-[var(--ink)] hover:border-[var(--cobalt)]"
+                                      >
+                                        {scoringHypId === row.hypothesis_id ? "..." : "Score live"}
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3 text-right font-mono-code text-[0.8rem] text-[var(--ink-muted)]">
                                   {lat} ms
@@ -827,9 +982,14 @@ export function PlaygroundClient() {
                                           key={p.source_id}
                                           className="rounded-[8px] border border-[var(--rule)] bg-[var(--bg-surface)] p-3 text-[0.82rem]"
                                         >
-                                          <div className="font-mono-code text-[0.74rem] text-[var(--ink-muted)]">
+                                          <button
+                                            type="button"
+                                            onClick={() => jumpToClause(p.source_id)}
+                                            title="Open in Document Reader"
+                                            className="font-mono-code cursor-pointer text-[0.74rem] text-[var(--cobalt)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--cobalt)]"
+                                          >
                                             {p.source_id} · Sec {p.section_num} ({p.origin})
-                                          </div>
+                                          </button>
                                           <p className="mt-1 text-[var(--ink)]">{p.text}</p>
                                         </div>
                                       ))}
@@ -895,10 +1055,15 @@ export function PlaygroundClient() {
                   <div className="space-y-4">
                     <div>
                       <h3 className="type-item-heading text-[var(--ink)]">{activeDef.name}</h3>
-                      <p className="font-mono-code mt-1 text-[0.76rem] text-[var(--cobalt)]">
+                      <button
+                        type="button"
+                        onClick={() => jumpToClause(activeDef.definition_clause_id)}
+                        title="Open in Document Reader"
+                        className="font-mono-code mt-1 cursor-pointer text-left text-[0.76rem] text-[var(--cobalt)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--cobalt)]"
+                      >
                         {activeDef.definition_kind} · {activeDef.definition_clause_id} (Section{" "}
                         {activeDef.definition_section || "-"})
-                      </p>
+                      </button>
                     </div>
                     <div className="rounded-[8px] border border-[var(--rule)] bg-[var(--bg-paper)] p-3.5 text-[0.88rem] leading-[1.58] text-[var(--ink)]">
                       {activeDef.definition_text}
@@ -913,9 +1078,14 @@ export function PlaygroundClient() {
                             key={u.source_id}
                             className="rounded-[8px] border border-[var(--rule)] bg-[var(--bg-paper)] p-3 text-[0.82rem]"
                           >
-                            <div className="font-mono-code text-[0.74rem] text-[var(--cobalt)]">
+                            <button
+                              type="button"
+                              onClick={() => jumpToClause(u.source_id)}
+                              title="Open in Document Reader"
+                              className="font-mono-code cursor-pointer text-[0.74rem] text-[var(--cobalt)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--cobalt)]"
+                            >
                               {u.source_id} · Section {u.section_num}
-                            </div>
+                            </button>
                             <p className="mt-1 text-[var(--ink-muted)]">{u.text}</p>
                           </div>
                         ))}
@@ -933,6 +1103,53 @@ export function PlaygroundClient() {
                   </p>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Tab 4: Document Reader */}
+          {tab === "reader" && (
+            <div className="mt-6 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] pb-3">
+                <p className="type-small text-[var(--ink-muted)]">
+                  Full parsed structure. Click any cited clause ID in Compare, Report, or
+                  Definitions to jump here.
+                </p>
+                {highlightedClauseId && (
+                  <span className="font-mono-code text-[0.78rem] text-[var(--cobalt)]">
+                    Highlighted: {highlightedClauseId}
+                  </span>
+                )}
+              </div>
+
+              {(detail?.sections || []).map((sec) => (
+                <div key={sec.section_id} className="space-y-3">
+                  <h3 className="font-heading text-[1rem] font-medium text-[var(--ink)]">
+                    Section {sec.section_num}
+                    {sec.title ? ` — ${sec.title}` : ""}
+                  </h3>
+                  <div className="space-y-2.5">
+                    {sec.clauses.map((c) => {
+                      const active = highlightedClauseId === c.source_id;
+                      return (
+                        <div
+                          key={c.source_id}
+                          id={`clause-${c.source_id}`}
+                          className={`rounded-[9px] border p-4 text-[0.9rem] leading-[1.6] transition-colors ${
+                            active
+                              ? "border-[var(--cobalt)] bg-[var(--cobalt-tint)]/55"
+                              : "border-[var(--rule)] bg-[var(--bg-surface)]"
+                          }`}
+                        >
+                          <div className="font-mono-code mb-1.5 text-[0.74rem] text-[var(--cobalt)]">
+                            {c.source_id}
+                          </div>
+                          <p className="whitespace-pre-wrap text-[var(--ink)]">{c.text}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </section>
