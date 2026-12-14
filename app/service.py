@@ -607,7 +607,7 @@ class ArgusService:
     def _find_summary_path(self) -> tuple[str, Path] | tuple[None, None]:
         if not self.results_dir.exists():
             return None, None
-        for split in ("test", "dev200", "dev", "dev50", "dev200_n30"):
+        for split in ("test", "test50", "dev200", "dev", "dev50", "dev200_n30"):
             candidate = self.results_dir / f"cnli_{split}_summary.json"
             if candidate.exists():
                 return split, candidate

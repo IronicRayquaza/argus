@@ -32,7 +32,7 @@ jobs:
         run: |
           if ls benchmark/results/cnli_*_summary.json >/dev/null 2>&1; then
             PRIMARY=""
-            for candidate in test dev200 dev dev50 dev200_n30; do
+            for candidate in test test50 dev200 dev dev50 dev200_n30; do
               if [ -f "benchmark/results/cnli_${candidate}_summary.json" ]; then
                 PRIMARY="$candidate"
                 break

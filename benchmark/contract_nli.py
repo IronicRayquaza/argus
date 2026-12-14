@@ -29,6 +29,8 @@ CNLI_PARSED_CACHE_DIR = Path("benchmark/cache/cnli_parsed")
 CNLI_EMBED_CACHE_DIR = Path("benchmark/cache/embeddings")
 CNLI_DEV_SLICE_PATH = Path("benchmark/cnli_dev_slice_200.json")
 CNLI_DEV50_SLICE_PATH = Path("benchmark/cnli_dev_slice_50.json")
+CNLI_TEST50_SLICE_PATH = Path("benchmark/cnli_test_slice_50.json")
+TEST_SPLITS = {"test", "test50"}
 RESULTS_DIR = Path("benchmark/results")
 CNLI_DEV_RUNS_LOG = RESULTS_DIR / "cnli_dev_runs.jsonl"
 TEST_LOCK_PATH = Path("benchmark/test_lock.json")
@@ -115,15 +117,17 @@ def _doc_to_examples(doc: dict, labels: dict) -> list[ContractNLIExample]:
     return out
 
 
-def build_cnli_dev_slice(
+def build_cnli_slice(
     data_dir: Path = DEFAULT_CNLI_DIR,
+    *,
+    raw_split: str = "dev",
     out_path: Path = CNLI_DEV_SLICE_PATH,
     seed: int = 42,
     target_size: int = 200,
 ) -> list[str]:
-    """Create a deterministic stratified 200-example slice from ContractNLI dev.json."""
+    """Create a deterministic stratified slice from ContractNLI dev.json or test.json."""
     rng = random.Random(seed)
-    data = _load_split_json(data_dir, "dev")
+    data = _load_split_json(data_dir, raw_split)
     labels = data["labels"]
     strata: dict[tuple[str, str], list[str]] = defaultdict(list)
 
@@ -156,6 +160,7 @@ def build_cnli_dev_slice(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "seed": seed,
+        "raw_split": raw_split,
         "target_size": target_size,
         "count": len(selected),
         "example_ids": selected,
@@ -164,13 +169,29 @@ def build_cnli_dev_slice(
     return selected
 
 
+def build_cnli_dev_slice(
+    data_dir: Path = DEFAULT_CNLI_DIR,
+    out_path: Path = CNLI_DEV_SLICE_PATH,
+    seed: int = 42,
+    target_size: int = 200,
+) -> list[str]:
+    """Backwards-compatible wrapper for dev slice creation."""
+    return build_cnli_slice(
+        data_dir=data_dir,
+        raw_split="dev",
+        out_path=out_path,
+        seed=seed,
+        target_size=target_size,
+    )
+
+
 def load_cnli_examples(
     data_dir: Path = DEFAULT_CNLI_DIR,
     split: str = "dev200",
     slice_path: Path | None = None,
 ) -> tuple[dict[str, dict], list[ContractNLIExample]]:
-    """Load ContractNLI documents and examples for dev50, dev200, dev, or test."""
-    raw_split = "dev" if split in {"dev50", "dev200"} else split
+    """Load ContractNLI documents and examples for dev50, dev200, dev, test50, or test."""
+    raw_split = "test" if split == "test50" else ("dev" if split in {"dev50", "dev200"} else split)
     data = _load_split_json(data_dir, raw_split)
     labels = data["labels"]
     docs_by_id = {str(doc["id"]): doc for doc in data["documents"]}
@@ -178,14 +199,24 @@ def load_cnli_examples(
     for doc in data["documents"]:
         all_examples.extend(_doc_to_examples(doc, labels))
 
-    if split not in {"dev50", "dev200"}:
+    if split not in {"dev50", "dev200", "test50"}:
         return docs_by_id, all_examples
 
     if slice_path is None:
-        slice_path = CNLI_DEV50_SLICE_PATH if split == "dev50" else CNLI_DEV_SLICE_PATH
-    target_size = 50 if split == "dev50" else 200
+        if split == "test50":
+            slice_path = CNLI_TEST50_SLICE_PATH
+        elif split == "dev50":
+            slice_path = CNLI_DEV50_SLICE_PATH
+        else:
+            slice_path = CNLI_DEV_SLICE_PATH
+    target_size = 50 if split in {"dev50", "test50"} else 200
     if not slice_path.exists():
-        build_cnli_dev_slice(data_dir=data_dir, out_path=slice_path, target_size=target_size)
+        build_cnli_slice(
+            data_dir=data_dir,
+            raw_split=raw_split,
+            out_path=slice_path,
+            target_size=target_size,
+        )
     payload = json.loads(slice_path.read_text(encoding="utf-8"))
     order_map = {eid: idx for idx, eid in enumerate(payload["example_ids"])}
     filtered = [ex for ex in all_examples if ex.example_id in order_map]
@@ -319,7 +350,7 @@ def enforce_test_lock(
     test_lock_path: Path = TEST_LOCK_PATH,
 ) -> None:
     """Block repeated live test evaluations unless --rerun-reason is supplied."""
-    if split != "test" or not live or not test_lock_path.exists():
+    if split not in TEST_SPLITS or not live or not test_lock_path.exists():
         return
     data = json.loads(test_lock_path.read_text(encoding="utf-8"))
     systems = data.get("systems")
@@ -555,7 +586,8 @@ def run_eval(
         summary["llm_ms_p95"] = round(_percentile(llm_times, 95), 2)
 
         results_dir.mkdir(parents=True, exist_ok=True)
-        run_log_path = results_dir / CNLI_DEV_RUNS_LOG.name
+        log_name = "cnli_test_runs.jsonl" if args.split in TEST_SPLITS else CNLI_DEV_RUNS_LOG.name
+        run_log_path = results_dir / log_name
         with run_log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(summary) + "\n")
 
@@ -563,7 +595,7 @@ def run_eval(
         out_payload = {"summary": summary, "predictions": predictions}
         out_file.write_text(json.dumps(out_payload, indent=2) + "\n", encoding="utf-8")
 
-        if args.split == "test" and args.live:
+        if args.split in TEST_SPLITS and args.live:
             write_test_lock(
                 system=args.system,
                 model_id=llm.model_id if llm else "",
@@ -583,7 +615,11 @@ def main() -> None:
     parser.add_argument("--build-slice", action="store_true")
     parser.add_argument("--build-graph", action="store_true")
     parser.add_argument("--eval", action="store_true")
-    parser.add_argument("--split", choices=["dev50", "dev200", "dev", "test"], default="dev200")
+    parser.add_argument(
+        "--split",
+        choices=["dev50", "dev200", "dev", "test50", "test"],
+        default="dev200",
+    )
     parser.add_argument(
         "--system",
         choices=["vector", "hybrid", "graph_off", "same_budget", "ours"],
@@ -603,14 +639,19 @@ def main() -> None:
     args = parser.parse_args()
     data_dir = Path(args.data_dir)
     if args.build_slice:
-        target_slice = CNLI_DEV50_SLICE_PATH if args.split == "dev50" else CNLI_DEV_SLICE_PATH
-        target_size = 50 if args.split == "dev50" else 200
-        ids = build_cnli_dev_slice(
+        if args.split == "test50":
+            target_slice, raw_split, target_size = CNLI_TEST50_SLICE_PATH, "test", 50
+        elif args.split == "dev50":
+            target_slice, raw_split, target_size = CNLI_DEV50_SLICE_PATH, "dev", 50
+        else:
+            target_slice, raw_split, target_size = CNLI_DEV_SLICE_PATH, "dev", 200
+        ids = build_cnli_slice(
             data_dir=data_dir,
+            raw_split=raw_split,
             out_path=target_slice,
             target_size=target_size,
         )
-        print(f"Wrote {len(ids)} stratified ContractNLI dev IDs to {target_slice}")
+        print(f"Wrote {len(ids)} stratified ContractNLI {raw_split} IDs to {target_slice}")
     if args.build_graph:
         run_build_graph(data_dir=data_dir, split=args.split, namespace=args.namespace)
     if args.eval:
