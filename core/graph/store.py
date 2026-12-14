@@ -6,9 +6,12 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
 
 from selfgraph import (
     EntityInput,
+    EvidenceInput,
     Extraction,
     HydraDBStore,
     RelationInput,
@@ -17,18 +20,20 @@ from selfgraph import (
 )
 
 from core.parser.models import ParsedAgreement
+from core.temporal import SectionVersion, VersionedAgreement
 
 from .cypher import (
-    CYPHER_BULK_CREATE_RELATIONS,
-    CYPHER_BULK_MERGE_ENTITIES,
     CYPHER_CLAUSE_REFERS_TO,
     CYPHER_CLAUSE_USES_TERM,
     CYPHER_COUNT_ENTITIES,
     CYPHER_HAS_ENTITY,
     CYPHER_SECTION_CONTAINS,
+    CYPHER_SECTION_REFERRERS,
     CYPHER_TERM_DEFINED_BY,
     CYPHER_TERM_USAGES,
+    CYPHER_TERMS_USED_BY,
 )
+from .schema import CONTRACT_SCHEMA
 
 
 @dataclass(slots=True)
@@ -55,6 +60,10 @@ def _sk(ns: str, sid: str) -> int:
     """Derive SelfGraph's non-negative integer surrogate key for HydraDB indexed seeks."""
     digest = hashlib.blake2b(f"{ns}\x00{sid}".encode(), digest_size=8).digest()
     return int.from_bytes(digest, "big") >> 1
+
+
+def _start_of(day: date) -> datetime:
+    return datetime.combine(day, dtime.min, tzinfo=UTC)
 
 
 def clause_eid(source_id: str) -> str:
@@ -92,6 +101,12 @@ def build_agreement_extraction(parsed: ParsedAgreement) -> Extraction:
             properties={"agreement_id": parsed.agreement_id, "title": parsed.title},
         )
     )
+
+    clause_text = {c.source_id: c.text for c in parsed.clauses}
+
+    def cite(source_id: str) -> list[EvidenceInput]:
+        """Every relation read from a clause carries that clause as evidence."""
+        return [EvidenceInput(source_id=source_id, quote=clause_text[source_id][:500])]
 
     sec_eid_by_num: dict[str, str] = {}
     for sec in parsed.sections:
@@ -176,6 +191,7 @@ def build_agreement_extraction(parsed: ParsedAgreement) -> Extraction:
                     type="DEFINES",
                     to_entity=t_eid,
                     properties={"kind": term.definition_kind},
+                    evidence=cite(term.definition_clause_id),
                 )
             )
 
@@ -191,6 +207,7 @@ def build_agreement_extraction(parsed: ParsedAgreement) -> Extraction:
                         from_entity=c_eid,
                         type="USES_TERM",
                         to_entity=t_eid,
+                        evidence=cite(clause.source_id),
                     )
                 )
         for target_sec in clause.cross_references:
@@ -202,6 +219,7 @@ def build_agreement_extraction(parsed: ParsedAgreement) -> Extraction:
                         from_entity=c_eid,
                         type="REFERS_TO",
                         to_entity=s_eid,
+                        evidence=cite(clause.source_id),
                     )
                 )
 
@@ -221,7 +239,13 @@ class ArgusGraph:
         self.auth = auth or os.environ.get("ARGUS_HYDRADB_AUTH", "local-development-token-32-bytes")
         self.namespace = namespace
         self._store = HydraDBStore(self.uri, auth=self.auth)
-        self._graph = SyncSelfGraph(self._store, namespace=self.namespace, schema_mode="off")
+        self._graph = SyncSelfGraph(
+            self._store,
+            namespace=self.namespace,
+            schema=CONTRACT_SCHEMA,
+            schema_mode="strict",
+            contradiction="supersede",
+        )
 
     def close(self) -> None:
         """Close the underlying HydraDB Bolt connection."""
@@ -246,86 +270,182 @@ class ArgusGraph:
     def ingest_agreement(
         self,
         parsed: ParsedAgreement,
+        *,
+        effective: date | None = None,
+        only_entity_ids: set[str] | None = None,
         entity_batch_size: int = 400,
         relation_batch_size: int = 500,
     ) -> dict[str, int]:
-        """Ingest via native SelfGraph insert.facts (used for live upload & parity)."""
+        """Insert an agreement through SelfGraph, with schema checks and clause-level evidence.
+
+        `only_entity_ids` restricts relations to those touching the given entities, which is how an
+        amendment adds its new clauses without rewriting the validity of unchanged ones.
+        """
         extraction = build_agreement_extraction(parsed)
         entities = extraction.entities
         relations = extraction.relations
+        if only_entity_ids is not None:
+            relations = [
+                r
+                for r in relations
+                if r.from_entity in only_entity_ids or r.to_entity in only_entity_ids
+            ]
+            touched = {e for r in relations for e in (r.from_entity, r.to_entity)}
+            entities = [e for e in entities if e.id in touched]
+        event_time = _start_of(effective) if effective else None
 
         for i in range(0, len(entities), entity_batch_size):
-            batch_ent = entities[i : i + entity_batch_size]
             self._graph.insert.facts(
-                Extraction(entities=batch_ent, relations=[]),
+                Extraction(entities=entities[i : i + entity_batch_size]),
                 source_id=f"{parsed.agreement_id}::entities::{i}",
                 resolver="exact",
-                contradiction="off",
             )
-
         for i in range(0, len(relations), relation_batch_size):
-            batch_rel = relations[i : i + relation_batch_size]
             self._graph.insert.facts(
-                Extraction(entities=[], relations=batch_rel),
+                Extraction(relations=relations[i : i + relation_batch_size]),
                 source_id=f"{parsed.agreement_id}::relations::{i}",
+                event_time=event_time,
                 resolver="exact",
-                contradiction="off",
             )
-
         return {"entities": len(entities), "relations": len(relations)}
 
-    def ingest_agreement_bulk(
+    def record_versions(
+        self,
+        agreement_id: str,
+        versions: list[SectionVersion],
+        *,
+        sequence: int = 0,
+        amendment: tuple[str, str] | None = None,
+    ) -> list[str]:
+        """Put section versions in force. SelfGraph retires the versions they replace.
+
+        `sequence` orders amendments that take effect on the same day. Returns SelfGraph's
+        supersession notices, which form the audit trail.
+        """
+        entities: dict[str, EntityInput] = {}
+        relations: list[RelationInput] = []
+
+        def add(type_: str, name: str, **properties: object) -> str:
+            eid = entity_id(type_, name)
+            entities[eid] = EntityInput(id=eid, type=type_, name=name, properties=properties)
+            return eid
+
+        ag = add("Agreement", agreement_id, agreement_id=agreement_id)
+        for v in versions:
+            when = _start_of(v.effective) + timedelta(seconds=sequence)
+            sec = add("Section", v.section_id, agreement_id=agreement_id, section_num=v.section_num)
+            ver = add(
+                "SectionVersion",
+                v.version_id,
+                agreement_id=agreement_id,
+                number=v.number,
+                deleted=v.deleted,
+                source=v.source,
+            )
+            if v.number == 1:
+                relations.append(
+                    RelationInput(
+                        from_entity=ag, type="HAS_SECTION", to_entity=sec, event_time=when
+                    )
+                )
+            relations.append(
+                RelationInput(
+                    from_entity=sec,
+                    type="IN_FORCE",
+                    to_entity=ver,
+                    event_time=when,
+                    evidence=[
+                        EvidenceInput(source_id=v.source, quote=v.text[:500] or "Section deleted.")
+                    ],
+                )
+            )
+            if amendment:
+                amd = add("Amendment", amendment[0], agreement_id=agreement_id, title=amendment[1])
+                relations.append(
+                    RelationInput(from_entity=amd, type="AMENDS", to_entity=sec, event_time=when)
+                )
+        result = self._graph.insert.facts(
+            Extraction(entities=list(entities.values()), relations=relations),
+            source_id=amendment[0] if amendment else f"{agreement_id}::original",
+            resolver="exact",
+        )
+        return [w.message for w in result.warnings if w.code == "relation_superseded"]
+
+    def in_force(self, agreement_id: str, as_of: date) -> set[str]:
+        """Return ids of the section versions in force at the end of `as_of`."""
+        result = self._graph.neighbors(
+            agreement_eid(agreement_id),
+            depth=2,
+            direction="out",
+            types=["HAS_SECTION", "IN_FORCE"],
+            as_of=datetime.combine(as_of, dtime(23, 59, 59), tzinfo=UTC),
+            limit=1000,
+        )
+        return {n.entity.name for n in result.neighbors if n.entity.type == "SectionVersion"}
+
+    def impact(
+        self,
+        *,
+        section_ids: list[str],
+        changed_term_ids: list[str],
+        in_force_clause_ids: set[str],
+    ) -> list[dict[str, object]]:
+        """Walk the graph backwards from a change to the clauses whose meaning depends on it.
+
+        Follows USES_TERM into every redefined term and REFERS_TO into every changed section.
+        """
+        ns = self.namespace
+        found: dict[str, dict[str, object]] = {}
+        if changed_term_ids:
+            rows = self._graph.run_cypher(
+                CYPHER_TERMS_USED_BY,
+                {"term_iids": [_sk(ns, term_eid(t)) for t in changed_term_ids], "ns": ns},
+            ).rows
+            for row in sorted(rows, key=lambda r: (str(r["clause_name"]), str(r["term_name"]))):
+                name = str(row["clause_name"])
+                if name in in_force_clause_ids:
+                    found.setdefault(
+                        name,
+                        {"source_id": name, "via": "definition", "label": str(row["term_name"])},
+                    )
+        rows = self._graph.run_cypher(
+            CYPHER_SECTION_REFERRERS,
+            {"sec_iids": [_sk(ns, section_eid(s)) for s in section_ids], "ns": ns},
+        ).rows
+        for row in sorted(rows, key=lambda r: (str(r["clause_name"]), str(r["sec_name"]))):
+            name, section = str(row["clause_name"]), str(row["sec_name"])
+            # A section citing itself is already part of the change.
+            if name in in_force_clause_ids and not name.startswith(f"{section}::"):
+                num = section.split("::sec:")[-1]
+                found.setdefault(
+                    name, {"source_id": name, "via": "reference", "label": f"Section {num}"}
+                )
+        return [found[k] for k in sorted(found)]
+
+    def ingest_amended_clauses(
         self,
         parsed: ParsedAgreement,
-        batch_size: int = 500,
+        clause_ids: set[str],
+        term_ids: list[str],
+        *,
+        effective: date,
     ) -> dict[str, int]:
-        """High-throughput UNWIND ingest writing SelfGraph's exact :Entity/:RELATES schema."""
-        extraction = build_agreement_extraction(parsed)
-        ns = self.namespace
+        """Add only the clauses and terms an amendment changed, linked to the rest."""
+        touched = {clause_eid(c) for c in clause_ids} | {term_eid(t) for t in term_ids}
+        return self.ingest_agreement(parsed, effective=effective, only_entity_ids=touched)
 
-        ent_rows = []
-        for ent in extraction.entities:
-            sid = ent.id or entity_id(ent.type, ent.name)
-            ent_rows.append(
-                {
-                    "id": _sk(ns, sid),
-                    "sid": sid,
-                    "ns": ns,
-                    "label": "Entity",
-                    "type": ent.type,
-                    "name": ent.name,
-                }
-            )
-
-        rel_rows = []
-        for rel in extraction.relations:
-            fa = rel.from_entity
-            tb = rel.to_entity
-            rel_rows.append(
-                {
-                    "f": _sk(ns, fa),
-                    "t": _sk(ns, tb),
-                    "fa": fa,
-                    "tb": tb,
-                    "id": _sk(ns, f"{fa}|{rel.type}|{tb}"),
-                    "ns": ns,
-                    "etype": rel.type,
-                    "is_current": True,
-                }
-            )
-
-        for i in range(0, len(ent_rows), batch_size):
-            self._graph.run_cypher(
-                CYPHER_BULK_MERGE_ENTITIES,
-                {"rows": ent_rows[i : i + batch_size]},
-            )
-        for i in range(0, len(rel_rows), batch_size):
-            self._graph.run_cypher(
-                CYPHER_BULK_CREATE_RELATIONS,
-                {"rows": rel_rows[i : i + batch_size]},
-            )
-
-        return {"entities": len(ent_rows), "relations": len(rel_rows)}
+    def delete_agreement(
+        self, views: list[ParsedAgreement], versioned: VersionedAgreement | None
+    ) -> None:
+        """Remove every entity of one agreement; SelfGraph removes their relations with them."""
+        wanted = {e.id for v in views for e in build_agreement_extraction(v).entities if e.id}
+        if versioned is not None:
+            wanted |= {entity_id("SectionVersion", v) for v in versioned.versions}
+            wanted |= {section_eid(s) for s in versioned.by_section}
+            wanted |= {entity_id("Amendment", a.amendment_id) for a in versioned.amendments}
+        ids = sorted(i for i in wanted if self._graph.entities.get(i) is not None)
+        for i in range(0, len(ids), 200):
+            self._graph.entities.delete_many(ids[i : i + 200])
 
     def expand_seeds(
         self,
@@ -335,8 +455,16 @@ class ArgusGraph:
         term_degrees: dict[str, int] | None = None,
         max_hub_degree: int = 25,
         candidate_scorer: Callable[[str], float] | None = None,
+        allowed_source_ids: set[str] | None = None,
     ) -> GraphExpansionResult:
-        """Run anchored indexed-ID Cypher expansion with anti-hub & balanced ranking."""
+        """Run anchored indexed-ID Cypher expansion with anti-hub & balanced ranking.
+
+        `allowed_source_ids` drops superseded clauses before ranking, for amended agreements.
+        """
+
+        def excluded(sid: str) -> bool:
+            return allowed_source_ids is not None and sid not in allowed_source_ids
+
         if not seed_source_ids or hops <= 0 or passages_per_hop <= 0:
             return GraphExpansionResult()
 
@@ -383,7 +511,7 @@ class ArgusGraph:
                 best_def_by_target: dict[str, tuple[float, GraphPath]] = {}
                 for row in def_rows:
                     target_sid = str(row["def_name"])
-                    if target_sid in seen_clauses:
+                    if target_sid in seen_clauses or excluded(target_sid):
                         continue
                     seed_sid, term_name, s_rank = term_to_seed[int(row["term_iid"])]
                     deg = term_degrees.get(term_name, 1) if term_degrees is not None else 1
@@ -433,7 +561,7 @@ class ArgusGraph:
                 for row in cont_rows:
                     s_iid = int(row["sec_iid"])
                     target_sid = str(row["clause_name"])
-                    if target_sid in seen_clauses:
+                    if target_sid in seen_clauses or excluded(target_sid):
                         continue
                     rel = candidate_scorer(target_sid) if candidate_scorer is not None else 0.0
                     prev_sec = best_clause_by_sec.get(s_iid)

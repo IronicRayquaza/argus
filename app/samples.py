@@ -3,18 +3,15 @@ from __future__ import annotations
 import html
 import io
 import json
-import os
 import re
 from pathlib import Path
 
+from core.config import contract_nli_dir, load_dotenv
+
 CNLI_CHOICES = ["Entailment", "Contradiction", "NotMentioned"]
 
-DEFAULT_CNLI_DIR = Path(
-    os.environ.get(
-        "CONTRACTNLI_DATA_DIR",
-        r"D:\argus-data\contract-nli\extracted\contract-nli",
-    )
-)
+load_dotenv()
+DEFAULT_CNLI_DIR = contract_nli_dir()
 CNLI_DEV_SLICE_PATH = Path("benchmark/cnli_dev_slice_200.json")
 
 NDA_HYPOTHESES: list[dict[str, str]] = [
@@ -197,6 +194,22 @@ return or destroy all Confidential Information, except that Receiving Party may 
 archival copy for legal compliance or automated backup retention as permitted under Section 4(c).
 (c) The obligations set forth in Section 2 and Section 4(b) shall survive termination of this
 Agreement for a period of three (3) years.
+"""
+
+SAMPLE_AMENDMENT = """FIRST AMENDMENT TO MUTUAL NON-DISCLOSURE AGREEMENT
+
+This First Amendment is effective as of June 1, 2026 and amends the Mutual Non-Disclosure
+Agreement dated January 15, 2026 between Apex Technologies Inc. and Meridian Capital Partners LLC.
+
+1. Section 1(c) of the Agreement is hereby amended and restated to read as follows:
+"(c) "Representatives" means a party's employees and legal counsel only."
+
+2. Section 4 of the Agreement is hereby amended by replacing "three (3) years" with
+"five (5) years".
+
+3. Section 2(d) of the Agreement is hereby deleted.
+
+4. Except as amended above, all terms of the Agreement remain in full force.
 """
 
 _TAG_BLOCK_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)

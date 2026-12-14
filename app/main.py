@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import os
+import re
+import secrets
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
-from .samples import extract_pdf_text
+from .samples import BUILTIN_SAMPLE_NDA, SAMPLE_AMENDMENT, extract_pdf_text
 from .service import (
     MAX_UPLOAD_BYTES,
     ArgusService,
@@ -33,15 +38,33 @@ class ReportRequest(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=2000)
     live: bool = True
+    as_of: date | None = None
+
+
+class AmendmentRequest(BaseModel):
+    text: str
+    title: str = ""
+    effective_date: str | None = None
+
+
+SESSION_COOKIE = "argus_session"
+_SESSION_RE = re.compile(r"[A-Za-z0-9_-]{32,64}")
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
+    """Identify a caller for rate limiting without trusting headers the caller can set."""
+    if os.environ.get("RENDER"):
+        # Cloudflare sits in front of Render and overwrites this header.
+        edge_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if edge_ip:
+            return edge_ip
     return request.client.host if request.client else "unknown"
+
+
+def _owner(request: Request) -> str:
+    return request.state.session
 
 
 def create_app(service: ArgusService | None = None) -> FastAPI:
@@ -67,26 +90,96 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
     if service is not None:
         fastapi_app.state.service = service
 
+    @fastapi_app.middleware("http")
+    async def session_cookie(request: Request, call_next):
+        """Give each browser a private, unguessable session that owns its uploads."""
+        existing = request.cookies.get(SESSION_COOKIE, "")
+        known = bool(_SESSION_RE.fullmatch(existing))
+        request.state.session = existing if known else secrets.token_urlsafe(32)
+        response = await call_next(request)
+        if not known and request.url.path.startswith("/api/agreements"):
+            response.set_cookie(
+                SESSION_COOKIE,
+                request.state.session,
+                max_age=7 * 24 * 3600,
+                httponly=True,
+                samesite="lax",
+                secure=bool(os.environ.get("RENDER")),
+            )
+        return response
+
     def _svc(request: Request) -> ArgusService:
         return request.app.state.service
 
     @fastapi_app.get("/healthz")
-    async def healthz(request: Request) -> dict[str, Any]:
+    def healthz(request: Request) -> dict[str, Any]:
         return _svc(request).health_status()
 
     @fastapi_app.get("/api/agreements")
-    async def list_agreements(request: Request) -> dict[str, Any]:
-        return {"agreements": _svc(request).list_agreements()}
+    def list_agreements(request: Request) -> dict[str, Any]:
+        return {"agreements": _svc(request).list_agreements(owner=_owner(request))}
+
+    @fastapi_app.get("/api/samples/amendment")
+    def amendment_sample() -> dict[str, str]:
+        return {"agreement": BUILTIN_SAMPLE_NDA, "amendment": SAMPLE_AMENDMENT}
 
     @fastapi_app.get("/api/agreements/{agreement_id}")
-    async def get_agreement(agreement_id: str, request: Request) -> dict[str, Any]:
+    def get_agreement(
+        agreement_id: str, request: Request, as_of: date | None = None
+    ) -> dict[str, Any]:
         try:
-            return _svc(request).get_agreement_detail(agreement_id)
+            return _svc(request).get_agreement_detail(
+                agreement_id, owner=_owner(request), as_of=as_of
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @fastapi_app.delete("/api/agreements/{agreement_id}")
+    def delete_agreement(agreement_id: str, request: Request) -> dict[str, Any]:
+        try:
+            _svc(request).delete_agreement(agreement_id, owner=_owner(request))
+            return {"deleted": agreement_id}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @fastapi_app.get("/api/agreements/{agreement_id}/timeline")
+    def get_timeline(agreement_id: str, request: Request) -> dict[str, Any]:
+        try:
+            return _svc(request).get_timeline(agreement_id, owner=_owner(request))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @fastapi_app.post("/api/agreements/{agreement_id}/amendments")
+    def add_amendment(
+        agreement_id: str, body: AmendmentRequest, request: Request
+    ) -> dict[str, Any]:
+        try:
+            return _svc(request).add_amendment(
+                agreement_id,
+                body.text,
+                title=body.title,
+                effective_date=body.effective_date,
+                owner=_owner(request),
+                client_ip=_client_ip(request),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PayloadTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RateLimitExceededError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+
     @fastapi_app.post("/api/agreements/upload")
     async def upload_agreement(request: Request) -> dict[str, Any]:
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_PDF_UPLOAD_BYTES + 64_000:
+            raise HTTPException(status_code=413, detail="Upload is too large.")
         content_type = request.headers.get("content-type", "").lower()
         title = ""
         raw_text = ""
@@ -107,7 +200,7 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
                     )
                 if is_pdf:
                     try:
-                        raw_text = extract_pdf_text(raw_bytes)
+                        raw_text = await run_in_threadpool(extract_pdf_text, raw_bytes)
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
                 else:
@@ -121,20 +214,31 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
                 body = await request.json()
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="Invalid JSON payload.") from exc
-            parsed_req = UploadJsonRequest.model_validate(body)
+            try:
+                parsed_req = UploadJsonRequest.model_validate(body)
+            except ValidationError as exc:
+                raise HTTPException(status_code=400, detail="Send a JSON 'text' field.") from exc
             title = parsed_req.title
             raw_text = parsed_req.text
 
         try:
-            item = _svc(request).upload_agreement(title=title, raw_text=raw_text)
+            item = await run_in_threadpool(
+                _svc(request).upload_agreement,
+                title=title,
+                raw_text=raw_text,
+                owner=_owner(request),
+                client_ip=_client_ip(request),
+            )
             return {"agreement": item}
         except PayloadTooLargeError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RateLimitExceededError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @fastapi_app.post("/api/agreements/{agreement_id}/report")
-    async def run_report(
+    def run_report(
         agreement_id: str,
         request: Request,
         body: ReportRequest | None = None,
@@ -145,6 +249,7 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
                 agreement_id,
                 live=req.live,
                 client_ip=_client_ip(request),
+                owner=_owner(request),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -152,7 +257,7 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @fastapi_app.post("/api/agreements/{agreement_id}/report/{hypothesis_id}")
-    async def run_report_item(
+    def run_report_item(
         agreement_id: str,
         hypothesis_id: str,
         request: Request,
@@ -165,6 +270,7 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
                 hypothesis_id,
                 live=req.live,
                 client_ip=_client_ip(request),
+                owner=_owner(request),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -172,7 +278,7 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @fastapi_app.post("/api/agreements/{agreement_id}/ask")
-    async def ask_question(
+    def ask_question(
         agreement_id: str,
         body: AskRequest,
         request: Request,
@@ -183,6 +289,8 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
                 body.question,
                 live=body.live,
                 client_ip=_client_ip(request),
+                owner=_owner(request),
+                as_of=body.as_of,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -192,7 +300,7 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @fastapi_app.post("/api/agreements/{agreement_id}/compare")
-    async def compare_question(
+    def compare_question(
         agreement_id: str,
         body: AskRequest,
         request: Request,
@@ -203,6 +311,8 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
                 body.question,
                 live=body.live,
                 client_ip=_client_ip(request),
+                owner=_owner(request),
+                as_of=body.as_of,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -212,11 +322,11 @@ def create_app(service: ArgusService | None = None) -> FastAPI:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @fastapi_app.get("/api/benchmark")
-    async def benchmark_results(request: Request) -> dict[str, Any]:
+    def benchmark_results(request: Request) -> dict[str, Any]:
         return _svc(request).get_benchmark_results()
 
     @fastapi_app.get("/api/verify")
-    async def verify_parity(request: Request) -> JSONResponse:
+    def verify_parity(request: Request) -> JSONResponse:
         result = _svc(request).verify_parity()
         status_code = 500 if result.get("status") == "fail" else 200
         return JSONResponse(status_code=status_code, content=result)

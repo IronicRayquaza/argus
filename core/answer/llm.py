@@ -31,6 +31,9 @@ class LLMResponse:
     cached: bool
 
 
+# The model behind the committed benchmark cache, so replay works without any configuration.
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+
 _TRY_AGAIN_RE = re.compile(r"try again in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)s", re.IGNORECASE)
 
 
@@ -67,9 +70,9 @@ class CachedLLMClient:
         max_retries: int | None = None,
         max_retry_delay_sec: float | None = None,
     ) -> None:
-        self.model_id = model_id or os.environ.get("LLM_MODEL", "mistral-small-2603")
+        self.model_id = model_id or os.environ.get("LLM_MODEL", DEFAULT_MODEL)
         self.base_url = base_url or os.environ.get(
-            "LLM_BASE_URL", "https://api.mistral.ai/v1"
+            "LLM_BASE_URL", "https://api.groq.com/openai/v1"
         )
         self.api_key = api_key if api_key is not None else os.environ.get("LLM_API_KEY", "")
         self.cache_dir = Path(cache_dir)
@@ -127,6 +130,7 @@ class CachedLLMClient:
         )
         self._lock = threading.Lock()
         self._rate_lock = threading.Lock()
+        self._attempt = threading.local()
         self._last_call_ts: float = 0.0
         self._cache: dict[str, dict[str, Any]] = {}
         self._client = None
@@ -202,6 +206,7 @@ class CachedLLMClient:
         last_exc: Exception | None = None
         for attempt in range(self.max_retries):
             self._throttle()
+            self._attempt.started = time.perf_counter()
             try:
                 return client.chat.completions.create(**kwargs)
             except (RateLimitError, APIConnectionError, APITimeoutError) as exc:
@@ -243,6 +248,7 @@ class CachedLLMClient:
         passage_ids: Sequence[str],
         *,
         live: bool = False,
+        store: bool = True,
     ) -> LLMResponse:
         """Return cached response if present, otherwise call API only when live=True."""
         key = _cache_key(self.model_id, prompt, self.disable_thinking, self.reasoning_effort)
@@ -260,7 +266,7 @@ class CachedLLMClient:
                 prompt_tokens=int(cached_rec.get("prompt_tokens", 0)),
                 completion_tokens=int(cached_rec.get("completion_tokens", 0)),
                 cost_usd=float(cached_rec.get("cost_usd", 0.0)),
-                latency_ms=0.0,
+                latency_ms=float(cached_rec.get("latency_ms", 0.0)),
                 cached=True,
             )
 
@@ -288,9 +294,9 @@ class CachedLLMClient:
             extra["reasoning_effort"] = self.reasoning_effort
             kwargs["extra_body"] = extra
 
-        t0 = time.perf_counter()
         completion = self._create_with_retry(client, kwargs)
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        # Time of the successful attempt only; quota waits are not model latency.
+        latency_ms = (time.perf_counter() - self._attempt.started) * 1000.0
         raw_resp = (completion.choices[0].message.content or "").strip()
         usage = completion.usage
         p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
@@ -314,8 +320,10 @@ class CachedLLMClient:
             "cached_prompt_tokens": cached_tok,
             "completion_tokens": c_tok,
             "cost_usd": cost_usd,
+            "latency_ms": round(latency_ms, 1),
         }
-        self._append_cache(record)
+        if store:
+            self._append_cache(record)
 
         ans, cited, rationale = parse_llm_answer(raw_resp, choices)
         return LLMResponse(
@@ -352,9 +360,9 @@ class CachedLLMClient:
             extra["reasoning_effort"] = self.reasoning_effort
             kwargs["extra_body"] = extra
 
-        t0 = time.perf_counter()
         completion = self._create_with_retry(client, kwargs)
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        # Time of the successful attempt only; quota waits are not model latency.
+        latency_ms = (time.perf_counter() - self._attempt.started) * 1000.0
         raw_resp = (completion.choices[0].message.content or "").strip()
         usage = completion.usage
         p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)

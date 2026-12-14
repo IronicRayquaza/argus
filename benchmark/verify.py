@@ -14,15 +14,15 @@ README_BLOCK_RE = re.compile(
 
 
 def render_results_table(summary: dict[str, object]) -> str:
-    """Render a deterministic Markdown benchmark table from summary JSON."""
+    """Render the results table. Latency varies per machine, so it lives outside this table."""
     systems = summary.get("systems", {})
     if not isinstance(systems, dict) or not systems:
         raise ValueError("Summary JSON contains no systems")
 
     lines = [
-        "| System | N | Accuracy | Macro-F1 | Evid. Recall | Tokens | Ret+Graph p50 (ms) "
+        "| System | N | Accuracy | Macro-F1 | Evid. Recall | Tokens "
         "| Cost/Q ($) | Ours vs Base (95% CI) | McNemar p |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
     ]
     order = ["vector", "hybrid", "graph_off", "same_budget", "ours"]
     present = [s for s in order if s in systems] + [s for s in systems if s not in order]
@@ -36,10 +36,6 @@ def render_results_table(summary: dict[str, object]) -> str:
         mf1 = f"{float(row.get('macro_f1', 0.0)):.4f}"
         rec = f"{float(row.get('evidence_recall_mean', 0.0)):.4f}"
         tok = f"{float(row.get('mean_context_tokens', 0.0)):.1f}"
-        lat = (
-            float(row.get("retrieval_ms_p50", 0.0))
-            + float(row.get("graph_ms_p50", 0.0))
-        )
         cost = f"${float(row.get('cost_per_q_usd', 0.0)):.6f}"
         if sys_name == "ours":
             comp_str = "baseline target"
@@ -57,7 +53,7 @@ def render_results_table(summary: dict[str, object]) -> str:
 
         lines.append(
             f"| `{sys_name}` | {int(row.get('n', 0))} | {acc} | {mf1} | {rec} | "
-            f"{tok} | {lat:.1f} | {cost} | {comp_str} | {pval_str} |"
+            f"{tok} | {cost} | {comp_str} | {pval_str} |"
         )
     return "\n".join(lines)
 
@@ -116,10 +112,12 @@ def verify_results(
             raise AssertionError(
                 f"{sys_file}: prediction count {len(preds)} != n={sys_summary.get('n')}"
             )
-        recomputed_acc = round(
-            sum(1 for p in preds if p.get("correct")) / len(preds),
-            4,
-        ) if preds else 0.0
+        y_true = [p["gold_answer"] for p in preds]
+        y_pred = [p["pred_answer"] for p in preds]
+        flags = [t == y for t, y in zip(y_true, y_pred, strict=True)]
+        if flags != [bool(p.get("correct")) for p in preds]:
+            raise AssertionError(f"{sys_file}: 'correct' flags disagree with gold and predictions")
+        recomputed_acc = round(sum(flags) / len(flags), 4) if flags else 0.0
         if recomputed_acc != sys_summary.get("accuracy"):
             raise AssertionError(
                 f"{sys_file}: recomputed accuracy {recomputed_acc} != {sys_summary.get('accuracy')}"
@@ -152,7 +150,7 @@ def verify_results(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify Argus benchmark artifacts match README")
     parser.add_argument("--results-dir", default="benchmark/results")
-    parser.add_argument("--split", default="dev200")
+    parser.add_argument("--split", default="dev50")
     parser.add_argument("--readme", default="README.md")
     parser.add_argument("--sync-readme", action="store_true")
     args = parser.parse_args()

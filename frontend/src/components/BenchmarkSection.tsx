@@ -101,6 +101,19 @@ const SYSTEM_LABELS: Record<string, string> = {
   ours: "Argus with links (ours)",
 };
 
+function outcomeText(summary: { split: string; systems: Record<string, SystemSummary> }): string {
+  const { ours, hybrid, vector } = summary.systems;
+  if (!ours || !hybrid) return "";
+  const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
+  const set = summary.split.startsWith("test") ? "held-out test questions" : "development questions";
+  const versus =
+    ours.accuracy === hybrid.accuracy
+      ? `the same as keyword + AI search`
+      : `against ${pct(hybrid.accuracy)} for keyword + AI search`;
+  const base = vector ? ` and ${pct(vector.accuracy)} for AI search alone` : "";
+  return `On ${ours.n} ${set}, Argus answers ${pct(ours.accuracy)} correctly, ${versus}${base}. The sample is too small to show that links improve accuracy on single NDAs.`;
+}
+
 export function BenchmarkSection() {
   const [summary, setSummary] = useState<BenchmarkSummary>(FALLBACK_SUMMARY);
 
@@ -134,8 +147,7 @@ export function BenchmarkSection() {
 
         <div className="lg:col-span-5 lg:col-start-8 lg:text-right">
           <p className="type-lead max-w-[46ch] text-[var(--ink-muted)] lg:ml-auto">
-            Every method uses the exact same AI model and reading limit, loaded straight from our
-            saved test files.
+            {outcomeText(summary)}
           </p>
         </div>
       </div>
@@ -149,8 +161,8 @@ export function BenchmarkSection() {
               <th className="px-4 py-3.5 text-right">Accuracy</th>
               <th className="px-4 py-3.5 text-right">Balance (F1)</th>
               <th className="px-4 py-3.5 text-right">Evidence Found</th>
-              <th className="px-4 py-3.5 text-right">Words Read</th>
-              <th className="px-4 py-3.5 text-right">Lookup Speed</th>
+              <th className="px-4 py-3.5 text-right">Text Read</th>
+              <th className="px-4 py-3.5 text-right">Search Time</th>
               <th className="px-4 py-3.5">Gain vs Method (95% range)</th>
               <th className="px-4 py-3.5 text-right">Significance (p)</th>
             </tr>
@@ -162,7 +174,7 @@ export function BenchmarkSection() {
               const comp = summary.comparisons_vs_ours?.[sysName];
               const latMs = (row.retrieval_ms_p50 + row.graph_ms_p50).toFixed(1);
               const ciStr = isOurs
-                ? "Argus target"
+                ? "-"
                 : comp
                   ? `${comp.delta_pp >= 0 ? "+" : ""}${comp.delta_pp.toFixed(2)} pts [${comp.ci95_low_pp.toFixed(2)}, ${comp.ci95_high_pp.toFixed(2)}]`
                   : "-";
@@ -210,7 +222,7 @@ export function BenchmarkSection() {
           <strong className="font-heading font-medium text-[var(--ink)]">Why NDAs:</strong> We
           first tested merger agreements (MAUD), where our rules helped find more evidence but scored
           lower than keyword search (40.0% vs 46.0%). Following our pre-set cutoff rule, we switched
-          the exact same tool to NDA reviews (ContractNLI).
+          the same tool to NDA reviews (ContractNLI).
         </p>
         <div className="lg:col-span-4 lg:text-right">
           <Link href={SITE_LINKS.benchmark} className="text-link-quiet">

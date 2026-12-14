@@ -92,4 +92,10 @@ Only the following bounded grid is evaluated on the 200-question dev slice; each
 
 - **Model Switch (`openai/gpt-oss-20b` → `openai/gpt-oss-120b`):** After hitting Groq free tier's 200,000 tokens/day cap on `openai/gpt-oss-20b` (`Used: 199,339 / 200,000` during `dev200`), we switched `LLM_MODEL` to `openai/gpt-oss-120b` (`LLM_REASONING_EFFORT=low`) and added a stratified 50-example slice (`benchmark/cnli_dev_slice_50.json`, `dev50`, `seed=42`) covering all 3 label classes so all 5 systems (`vector`, `hybrid`, `graph_off`, `same_budget`, `ours`) complete identically on the same model within Groq free tier's daily token cap.
 
+## 9. Corrections (2026-12-14)
 
+Nothing above was rewritten. These notes correct or add to it.
+
+- **MAUD on `gpt-oss-120b` (Section 7):** `results/dev_runs.jsonl` records `n=20`, not `n=13`. See that file for the scores. The outcome, Argus behind hybrid, is unchanged.
+- **Training-split check:** On 4,371 training questions with gold evidence, with text length held equal (350 to 800 tokens), graph rankings improved evidence recall over hybrid by at most about 0.3 points, and many variants were worse. We therefore stopped tuning retrieval, and the frozen settings did not change.
+- **Amendment support** was added after `test50` started. It does not touch benchmark retrieval: all 100 recorded `ours` passage lists on `dev50` and `test50` are reproduced exactly by the new SelfGraph ingestion.

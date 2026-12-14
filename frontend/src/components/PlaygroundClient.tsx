@@ -11,6 +11,16 @@ import {
   HelpCircle,
   Upload,
 } from "lucide-react";
+import { AmendmentsPanel } from "@/components/AmendmentsPanel";
+import { fetchJson } from "@/lib/api";
+
+type GraphStatus = "expanded" | "no_links" | "offline";
+
+const GRAPH_STATUS_TEXT: Record<GraphStatus, string> = {
+  expanded: "Added by following contract links",
+  no_links: "No linked clauses to add for this question",
+  offline: "Graph unavailable. Text search only",
+};
 
 interface AgreementSummary {
   agreement_id: string;
@@ -22,6 +32,8 @@ interface AgreementSummary {
   defined_term_count: number;
   cross_ref_count: number;
   graph_ingested: boolean;
+  structure_warning: string | null;
+  amendment_count: number;
 }
 
 interface DefinitionUsage {
@@ -101,7 +113,9 @@ interface CompareResponse {
   mode: string;
   model_id: string;
   graph_active: boolean;
+  graph_status: GraphStatus;
   added_by_graph_ids: string[];
+  superseded_ids: string[];
   vector: {
     answer: string;
     retrieval_ms: number;
@@ -120,6 +134,7 @@ interface CompareResponse {
 }
 
 interface AskResponse {
+  graph_status: GraphStatus;
   agreement_id: string;
   question: string;
   answer: string;
@@ -140,13 +155,15 @@ interface HealthResponse {
   live_llm_configured: boolean;
 }
 
-type WorkspaceTab = "compare" | "report" | "definitions" | "reader";
+type WorkspaceTab = "compare" | "report" | "amendments" | "definitions" | "reader";
 
 const PRESET_QUESTIONS = [
   "Can Receiving Party share Confidential Information with employees or advisors?",
   "Must Receiving Party notify Disclosing Party upon compelled disclosure?",
   "What happens to Confidential Information upon termination of the Agreement?",
 ];
+
+const AMENDMENT_QUESTION = "How many years do obligations survive termination?";
 
 const SAMPLE_UPLOAD_TEXT = `MUTUAL NON-DISCLOSURE AGREEMENT
 
@@ -160,22 +177,6 @@ Subject to Section 3, Receiving Party shall use Confidential Information solely 
 Section 3. Compelled Disclosure and Survival.
 If required by law or judicial process, Receiving Party shall provide prompt prior written notice to Disclosing Party. Upon termination, Receiving Party shall return or destroy Confidential Information, except for one archival copy retained for legal compliance. Obligations survive for three (3) years.`;
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  const raw = await res.text();
-  let parsed: unknown = {};
-  try {
-    parsed = raw ? JSON.parse(raw) : {};
-  } catch {
-    parsed = { detail: raw };
-  }
-  if (!res.ok) {
-    const detail = (parsed as { detail?: string })?.detail || `HTTP ${res.status}`;
-    throw new Error(detail);
-  }
-  return parsed as T;
-}
-
 export function PlaygroundClient() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [waking, setWaking] = useState(false);
@@ -183,6 +184,7 @@ export function PlaygroundClient() {
   const [activeId, setActiveId] = useState<string>("");
   const [detail, setDetail] = useState<AgreementDetail | null>(null);
   const [tab, setTab] = useState<WorkspaceTab>("compare");
+  const [asOf, setAsOf] = useState("");
 
   // Upload state
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -225,6 +227,7 @@ export function PlaygroundClient() {
     setLiveProgress("");
     setOpenDrawers({});
     setHighlightedClauseId("");
+    setAsOf("");
     try {
       const d = await fetchJson<AgreementDetail>(`/api/agreements/${encodeURIComponent(id)}`);
       setDetail(d);
@@ -282,6 +285,55 @@ export function PlaygroundClient() {
     loadAll();
   }, [loadAll]);
 
+  async function changeAsOf(value: string) {
+    setAsOf(value);
+    setCompareResult(null);
+    setAskResult(null);
+    setAskError("");
+    try {
+      const query = value ? `?as_of=${value}` : "";
+      setDetail(
+        await fetchJson<AgreementDetail>(
+          `/api/agreements/${encodeURIComponent(activeId)}${query}`
+        )
+      );
+    } catch (err) {
+      setAskError(err instanceof Error ? err.message : "Could not load that date");
+    }
+  }
+
+  async function handleDelete(id: string) {
+    try {
+      await fetchJson(`/api/agreements/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadAll();
+    } catch (err) {
+      setAskError(err instanceof Error ? err.message : "Could not delete");
+    }
+  }
+
+  async function openAmendmentExample() {
+    const sample = await fetchJson<{ agreement: string; amendment: string }>(
+      "/api/samples/amendment"
+    );
+    const json = { "Content-Type": "application/json" };
+    const { agreement } = await fetchJson<{ agreement: AgreementSummary }>(
+      "/api/agreements/upload",
+      {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ title: "Apex / Meridian NDA (example)", text: sample.agreement }),
+      }
+    );
+    await fetchJson(`/api/agreements/${encodeURIComponent(agreement.agreement_id)}/amendments`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ text: sample.amendment, title: "First Amendment" }),
+    });
+    await loadAll(agreement.agreement_id);
+    setQuestion(AMENDMENT_QUESTION);
+    setTab("amendments");
+  }
+
   async function handleRunQuery(e: React.FormEvent) {
     e.preventDefault();
     if (!activeId || !question.trim()) return;
@@ -294,7 +346,7 @@ export function PlaygroundClient() {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ question, live: useLiveAsk }),
+            body: JSON.stringify({ question, live: useLiveAsk, as_of: asOf || null }),
           }
         );
         setCompareResult(res);
@@ -305,7 +357,7 @@ export function PlaygroundClient() {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ question, live: useLiveAsk }),
+            body: JSON.stringify({ question, live: useLiveAsk, as_of: asOf || null }),
           }
         );
         setAskResult(res);
@@ -424,7 +476,7 @@ export function PlaygroundClient() {
   async function handleUploadSubmit(e: React.FormEvent) {
     e.preventDefault();
     setUploading(true);
-    setUploadNotice("Parsing clauses and ingesting graph into HydraDB...");
+    setUploadNotice("Reading clauses and links...");
     try {
       let data: { agreement: AgreementSummary };
       if (uploadFile) {
@@ -441,7 +493,7 @@ export function PlaygroundClient() {
       }
       const created = data.agreement;
       setUploadNotice(
-        `Ingested "${created.title}" (${created.section_count} sec, ${created.clause_count} clauses, ${created.defined_term_count} terms).`
+        created.structure_warning || `Added "${created.title}".`
       );
       setUploadFile(null);
       setUploadOpen(false);
@@ -492,9 +544,9 @@ export function PlaygroundClient() {
         {
           element: "#tour-tabs",
           popover: {
-            title: "3. Four ways to inspect",
+            title: "3. Five ways to inspect",
             description:
-              "Ask questions side-by-side, run a 17-point NDA check, look up defined terms, or read the full contract.",
+              "Ask questions, run a 17-point NDA check, apply amendments, look up defined terms, or read the full contract.",
           },
         },
         {
@@ -502,7 +554,7 @@ export function PlaygroundClient() {
           popover: {
             title: "4. Ask a question",
             description:
-              "Pick a sample question or type your own. Keep the comparison box checked to see what standard AI search misses.",
+              "Pick a sample question or type your own. Keep the comparison box checked to see both methods side by side.",
           },
         },
         {
@@ -545,8 +597,7 @@ export function PlaygroundClient() {
         </div>
         <div className="flex flex-col gap-3 lg:col-span-5 lg:col-start-8 lg:items-end lg:text-right">
           <p className="type-lead max-w-[46ch] text-[var(--ink-muted)]">
-            Compare Argus against standard AI search, run the 17-point check, or jump directly to
-            source clauses.
+            Ask questions, apply amendments, and see exactly which clauses each answer came from.
           </p>
           <div className="flex flex-wrap items-center justify-end gap-4">
             <span className="font-mono-code text-[0.78rem] text-[var(--ink-muted)]">
@@ -593,7 +644,7 @@ export function PlaygroundClient() {
             >
               <div className="flex items-center justify-between">
                 <span className="font-heading text-[0.9rem] font-medium text-[var(--ink)]">
-                  Ingest new agreement
+                  Upload a contract
                 </span>
                 <button
                   type="button"
@@ -626,8 +677,13 @@ export function PlaygroundClient() {
                 placeholder="Paste plain text or EDGAR HTML (or attach a .pdf above)..."
                 className="w-full rounded-[8px] border border-[var(--rule)] bg-[var(--bg-paper)] px-3 py-2 text-[0.85rem]"
               />
+              <p className="type-small text-[var(--ink-muted)]">
+                Only this browser can see your upload. It is removed after two hours without use.
+                Questions are sent to a third-party AI provider, so don&apos;t upload confidential
+                contracts.
+              </p>
               <button type="submit" disabled={uploading} className="btn-primary w-full justify-center">
-                {uploading ? "Parsing & ingesting..." : "Parse & ingest into HydraDB"}
+                {uploading ? "Uploading..." : "Upload"}
               </button>
               {uploadNotice && (
                 <p className="type-small text-[var(--ink-muted)]">{uploadNotice}</p>
@@ -639,8 +695,8 @@ export function PlaygroundClient() {
             {agreements.map((ag) => {
               const selected = ag.agreement_id === activeId;
               return (
+                <div key={ag.agreement_id}>
                 <button
-                  key={ag.agreement_id}
                   type="button"
                   onClick={() => selectAgreement(ag.agreement_id)}
                   className={`w-full cursor-pointer rounded-[10px] border p-3.5 text-left transition-colors ${
@@ -654,9 +710,21 @@ export function PlaygroundClient() {
                   </p>
                   <p className="font-mono-code mt-1 text-[0.76rem] text-[var(--ink-muted)]">
                     {ag.section_count} sec · {ag.clause_count} clauses · {ag.defined_term_count}{" "}
-                    terms · {ag.source}
+                    terms · {ag.source === "upload" ? "yours" : "sample"}
+                    {ag.amendment_count > 0 && ` · ${ag.amendment_count} amended`}
                   </p>
                 </button>
+                {ag.source === "upload" && (
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(ag.agreement_id)}
+                    aria-label={`Delete ${ag.title}`}
+                    className="text-link-quiet mt-1 cursor-pointer text-[0.78rem]"
+                  >
+                    Delete
+                  </button>
+                )}
+                </div>
               );
             })}
           </div>
@@ -670,9 +738,39 @@ export function PlaygroundClient() {
             </h2>
             {detail && (
               <p className="font-mono-code mt-1 text-[0.78rem] text-[var(--ink-muted)]">
-                ID: {detail.agreement_id} · {detail.cross_ref_count} cross-refs · HydraDB graph:{" "}
-                {detail.graph_ingested ? "active" : "offline"}
+                {detail.section_count} sections · {detail.defined_term_count} defined terms ·{" "}
+                {detail.cross_ref_count} cross-references
+                {!detail.graph_ingested && " · graph unavailable"}
               </p>
+            )}
+            {detail?.structure_warning && (
+              <p className="mt-3 rounded-[9px] border border-[var(--rule)] bg-[var(--bg-paper-soft)] p-3 text-[0.86rem] text-[var(--ink)]">
+                {detail.structure_warning}
+              </p>
+            )}
+            {detail && detail.amendment_count > 0 && (
+              <div className="mt-4 flex flex-wrap items-center gap-3 text-[0.86rem]">
+                <label className="inline-flex items-center gap-2 text-[var(--ink)]">
+                  <span>Show contract as of</span>
+                  <input
+                    type="date"
+                    value={asOf}
+                    onChange={(e) => changeAsOf(e.target.value)}
+                    className="rounded-[8px] border border-[var(--rule)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                  />
+                </label>
+                {asOf ? (
+                  <button
+                    type="button"
+                    onClick={() => changeAsOf("")}
+                    className="text-link-quiet cursor-pointer"
+                  >
+                    Back to today
+                  </button>
+                ) : (
+                  <span className="text-[var(--ink-muted)]">Showing today</span>
+                )}
+              </div>
             )}
 
             <div id="tour-tabs" className="mt-5 flex flex-wrap gap-6" role="tablist">
@@ -680,6 +778,7 @@ export function PlaygroundClient() {
                 [
                   ["compare", "Ask & Compare"],
                   ["report", "17-Point Check"],
+                  ["amendments", "Amendments"],
                   ["definitions", `Definitions (${detail?.defined_term_count || 0})`],
                   ["reader", `Full Contract (${detail?.clause_count || 0})`],
                 ] as const
@@ -793,8 +892,9 @@ export function PlaygroundClient() {
                       Mode: {compareResult.mode} ({compareResult.model_id})
                     </span>
                     <span className="text-[var(--cobalt)]">
-                      +{compareResult.added_by_graph_ids.length} clause(s) added exclusively by
-                      HydraDB walk
+                      {GRAPH_STATUS_TEXT[compareResult.graph_status]}
+                      {compareResult.added_by_graph_ids.length > 0 &&
+                        `: ${compareResult.added_by_graph_ids.length}`}
                     </span>
                   </div>
 
@@ -828,7 +928,11 @@ export function PlaygroundClient() {
                               >
                                 {p.source_id} · Sec {p.section_num}
                               </button>
-                              <span>{p.score.toFixed(3)}</span>
+                              <span>
+                                {compareResult.superseded_ids.includes(p.source_id)
+                                  ? "Not in force on this date"
+                                  : p.score.toFixed(3)}
+                              </span>
                             </div>
                             <p className="mt-1.5 text-[var(--ink)]">{p.text}</p>
                           </div>
@@ -891,7 +995,7 @@ export function PlaygroundClient() {
                                   {p.source_id} · Sec {p.section_num}
                                 </button>
                                 <span className="text-[var(--cobalt)]">
-                                  {addedByGraph ? `+ added via ${p.origin}` : p.origin} (
+                                  {addedByGraph ? "added via link" : p.origin} (
                                   {p.score.toFixed(3)})
                                 </span>
                               </div>
@@ -912,8 +1016,8 @@ export function PlaygroundClient() {
                       Mode: {askResult.mode} ({askResult.model_id})
                     </span>
                     <span>
-                      Ret {askResult.retrieval_ms} ms + Graph {askResult.graph_ms} ms ·{" "}
-                      {askResult.total_tokens} tok
+                      {GRAPH_STATUS_TEXT[askResult.graph_status]} · search{" "}
+                      {askResult.retrieval_ms} ms + graph {askResult.graph_ms} ms
                     </span>
                   </div>
                   {askResult.graph_paths.length > 0 && (
@@ -952,6 +1056,22 @@ export function PlaygroundClient() {
                 </div>
               )}
             </div>
+          )}
+
+          {tab === "amendments" && activeId && (
+            <AmendmentsPanel
+              key={activeId}
+              agreementId={activeId}
+              isUpload={detail?.source === "upload"}
+              onChanged={() => {
+                changeAsOf("");
+                setReport(null);
+                setQuestion(AMENDMENT_QUESTION);
+              }}
+              onExample={openAmendmentExample}
+              onUpload={() => setUploadOpen(true)}
+              onJump={jumpToClause}
+            />
           )}
 
           {/* Tab 2: 17-Point Clause Report */}

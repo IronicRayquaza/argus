@@ -21,14 +21,20 @@ const WORKFLOW_STEPS = [
   {
     num: "03",
     title: "Follow the links before answering.",
-    body: "Finds matching clauses first, then pulls in linked definitions and exceptions in 20.9 ms.",
-    artifact: "Linked clauses added in 20.9 ms",
+    body: "Finds matching clauses first, then pulls in linked definitions and cross-references.",
+    artifact: "Section 2 -> refers to -> Section 3",
   },
   {
     num: "04",
     title: "Show exact proof.",
     body: "Gives a clear Yes/No/Not mentioned answer with clickable clause proof in the contract.",
     artifact: "Verified answer + [sec:2::c0, sec:1::c0]",
+  },
+  {
+    num: "05",
+    title: "Keep up with amendments.",
+    body: "Applies each amendment by date, so answers use the wording in force and flag every clause the change affects.",
+    artifact: "Section 4: 3 years -> 5 years, from June 1",
   },
 ] as const;
 
@@ -52,8 +58,8 @@ export default function HomePage() {
                 </h1>
 
                 <p className="type-lead mt-5 max-w-[46ch] text-[var(--ink-muted)]">
-                  Standard AI search finds the rule and misses the definition three sections away.
-                  Argus follows the contract&apos;s links first so nothing gets left out.
+                  Argus links every clause to its definitions, cross-references, and amendments, then
+                  shows the exact text behind each answer.
                 </p>
 
                 <div className="mt-8 flex flex-wrap items-center gap-6">
@@ -69,7 +75,7 @@ export default function HomePage() {
               </div>
 
               <p className="font-mono-code mt-12 border-t border-[var(--rule)] pt-4 text-[0.78rem] text-[var(--ink-muted)]">
-                Built on HydraDB · Works on PDF, text, and HTML · 201 MB total memory
+                Built on HydraDB · Works on PDF, text, and HTML · fits a 512 MB server
               </p>
             </div>
 
@@ -90,8 +96,8 @@ export default function HomePage() {
 
             <div className="lg:col-span-5 lg:col-start-8 lg:text-right">
               <p className="type-lead max-w-[44ch] text-[var(--ink-muted)] lg:ml-auto">
-                Definitions and exceptions rarely repeat the question&apos;s words, so standard AI
-                search skips them.
+                Definitions and exceptions rarely repeat the question&apos;s words, so meaning-based
+                search alone can skip them.
               </p>
             </div>
           </div>
@@ -104,8 +110,7 @@ export default function HomePage() {
               <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
                 <p className="type-body text-[var(--ink)]">
                   Finds <span className="font-mono-code font-medium">69.43%</span> of required
-                  evidence (<span className="font-mono-code">68.00%</span> correct answers on 50
-                  NDA checks).
+                  evidence on 50 development questions.
                 </p>
               </div>
             </div>
@@ -119,12 +124,9 @@ export default function HomePage() {
               </div>
               <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
                 <p className="type-body text-[var(--ink)]">
-                  Follows definitions &amp; cross-references —{" "}
-                  <span className="font-mono-code font-medium">89.32%</span> evidence found,{" "}
-                  <span className="font-mono-code font-medium text-[var(--cobalt)]">
-                    +20.00 pts
-                  </span>{" "}
-                  more accurate.
+                  Finds <span className="font-mono-code font-medium">89.32%</span>. A strong keyword
+                  + AI search finds <span className="font-mono-code">86.83%</span>, and answers about
+                  as accurately.
                 </p>
               </div>
             </div>
@@ -136,13 +138,13 @@ export default function HomePage() {
           <div className="grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-12 lg:grid-cols-12 lg:items-end">
             <div className="lg:col-span-6">
               <h2 className="type-section-heading text-[var(--ink)]">
-                Four steps from upload to verified answer.
+                From upload to an answer you can check.
               </h2>
             </div>
 
             <div className="lg:col-span-5 lg:col-start-8 lg:text-right">
               <p className="type-lead max-w-[44ch] text-[var(--ink-muted)] lg:ml-auto">
-                The live playground uses the exact same engine that scored the benchmark.
+                The playground and the benchmark share the same search code. The AI model may differ.
               </p>
             </div>
           </div>
@@ -189,8 +191,8 @@ export default function HomePage() {
 
             <div className="lg:col-span-5 lg:col-start-8 lg:text-right">
               <p className="type-lead max-w-[44ch] text-[var(--ink-muted)] lg:ml-auto">
-                Every answer links straight to the clause and definition, so review takes minutes
-                instead of a full re-read.
+                Every answer links straight to the clause and definition, so you can check it
+                yourself.
               </p>
             </div>
           </div>
@@ -202,8 +204,8 @@ export default function HomePage() {
               </div>
               <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
                 <p className="type-body text-[var(--ink-muted)]">
-                  Triage incoming NDAs in minutes with a 17-point risk checklist and clickable
-                  proof.
+                  Check incoming NDAs against 17 standard points, with the clause behind each
+                  answer.
                 </p>
               </div>
             </div>
@@ -214,8 +216,8 @@ export default function HomePage() {
               </div>
               <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
                 <p className="type-body text-[var(--ink-muted)]">
-                  Catch linked definitions and carve-outs before partner sign-off without
-                  re-reading full drafts.
+                  See what an amendment changes, and which untouched clauses it affects, before
+                  partner sign-off.
                 </p>
               </div>
             </div>
@@ -226,8 +228,8 @@ export default function HomePage() {
               </div>
               <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
                 <p className="type-body text-[var(--ink-muted)]">
-                  Runs in 201 MB with no GPU — deploy inside a firm&apos;s own VPC at ~$0.002 per
-                  NDA.
+                  Runs on a 512 MB server with no GPU, so a firm can host it. Pair it with a private AI model
+                  to keep contract text in-house.
                 </p>
               </div>
             </div>
@@ -251,7 +253,7 @@ export default function HomePage() {
           <div className="grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-12 lg:grid-cols-12 lg:items-end">
             <div className="lg:col-span-6">
               <h2 className="type-section-heading text-[var(--ink)]">
-                Runs the whole app in 201 MB of memory.
+                Runs on one 512 MB server.
               </h2>
             </div>
 

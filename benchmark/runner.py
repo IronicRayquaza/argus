@@ -96,7 +96,7 @@ def run_build_graph(data_dir: Path, scope: str, namespace: str) -> None:
     try:
         for idx, name in enumerate(names, 1):
             parsed = _load_or_parse_agreement(data_dir, name)
-            stats = graph.ingest_agreement_bulk(parsed)
+            stats = graph.ingest_agreement(parsed)
             total_entities += stats["entities"]
             total_relations += stats["relations"]
             if idx % 10 == 0 or idx == len(names):

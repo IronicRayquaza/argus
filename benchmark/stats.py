@@ -168,7 +168,7 @@ def main() -> None:
         description="Compute paired bootstrap CIs and exact McNemar p-values"
     )
     parser.add_argument("--results-dir", default="benchmark/results")
-    parser.add_argument("--split", default="dev200")
+    parser.add_argument("--split", default="dev50")
     parser.add_argument("--resamples", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()

@@ -42,7 +42,22 @@ Running log of engineering challenges encountered while building **Argus** and h
 - **Problem:** Deploying on Render's free tier requires running both `graph-node` (HydraDB `0.5.0`) and Python/FastAPI/ONNX inside a single `512 MB` container whose ephemeral disk is wiped on every restart.
 - **Fix:** Built `deploy/Dockerfile` on `ghcr.io/hydra-db/hydradb:0.5.0` (`Ubuntu 24.04`, Python `3.12`), pre-warmed `minishlab/potion-base-8M` into `/argus/.cache/fastembed` during Docker build, set `OMP_NUM_THREADS=1` and `MALLOC_ARENA_MAX=2`, bundled 5 public ContractNLI dev NDAs (`app/bundled_samples.json`), and launched a single `uvicorn` worker after `/readyz` succeeds in `deploy/start.sh`. Measured under `docker stats --memory=512m --cpus=1`: **`194.1 MiB / 512 MiB` (`37.91%`), `0.89%` CPU** with 5 library NDAs + 1 live upload + Q&A active.
 
+## 11. The Graph Was Not Earning Its Place on Single NDAs
+- **Problem:** Argus tied hybrid search on `test50` (76% each). A training-split study found no graph ranking that clearly beat hybrid when both read the same amount of text. Writes also bypassed SelfGraph through hand-written Cypher, so its schema, evidence, and time features went unused.
+- **Fix:** We kept the result and stopped tuning. Every write now goes through `insert.facts` with a strict schema and clause evidence (0.3-0.5 s per NDA on average), and all 100 recorded passage lists still match. The graph now also does what an index does not: it keeps dated versions of each section and finds the clauses a change affects.
 
+## 12. An Impact Report That Flagged Too Much
+- **Problem:** The first version treated the whole Definitions section as changed, so redefining "Representatives" flagged every clause that used "Confidential Information".
+- **Fix:** Compare each term's own definition paragraph and walk back only from terms that really changed. A test checks both the expected and the excluded sections.
 
+## 13. Uploads Were Visible to Everyone
+- **Problem:** Uploaded contracts appeared in every visitor's list, and one slow model call blocked all other requests.
+- **Fix:** Uploads belong to a browser session, can be deleted, and expire. Requests run in a thread pool, and private contract text is never written to the answer cache.
 
+## 14. `make verify` Failed After `make eval`
+- **Problem:** The README table included latency, which changes on every run, and the dataset path in `.env` was read too late to have any effect.
+- **Fix:** The table holds only repeatable numbers, `verify` recomputes accuracy from gold and predicted answers, and evaluation loads any missing agreements itself.
 
+## 15. Keeping the Graph Alive in 512 MB
+- **Problem:** Uploading several long contracts pushed memory close to the 512 MB limit. If HydraDB stopped, the site kept running without a graph.
+- **Fix:** Bounded HydraDB's caches, capped live uploads at 20, and made the container exit when either process stops so the host restarts both.

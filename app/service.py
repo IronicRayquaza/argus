@@ -2,20 +2,31 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
-import re
+import secrets
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from core.answer import CachedLLMClient, build_prompt
+from core.config import load_dotenv
 from core.graph import ArgusGraph
-from core.parser import ParsedAgreement, parse_agreement
+from core.parser import (
+    ParsedAgreement,
+    find_agreement_date,
+    parse_agreement,
+    parse_amendment,
+    parse_date,
+    parse_uploaded_agreement,
+    structure_warning,
+)
 from core.retrieve import (
     AgreementIndex,
     EmbedderProtocol,
@@ -23,6 +34,7 @@ from core.retrieve import (
     RetrievalOutput,
     RetrievedPassage,
 )
+from core.temporal import UNKNOWN_START, VersionedAgreement, definition_paragraphs
 
 from .samples import (
     CNLI_CHOICES,
@@ -36,6 +48,13 @@ MAX_UPLOAD_BYTES = 512_000
 PARSED_CACHE_DIR = Path("benchmark/cache/cnli_parsed")
 EMBED_CACHE_DIR = Path("benchmark/cache/embeddings")
 _UNSET = object()
+MAX_UPLOADS_PER_SESSION = 8
+MAX_UPLOADS_TOTAL = 20  # sized for the 512 MB demo server
+UPLOAD_TTL_SEC = 2 * 60 * 60
+MAX_AMENDMENTS = 20
+LOCAL_OWNER = "local"
+LLM_UNAVAILABLE = "The AI model is busy or out of quota. Try again shortly."
+logger = logging.getLogger("argus")
 
 
 class PayloadTooLargeError(ValueError):
@@ -48,17 +67,6 @@ class RateLimitExceededError(PermissionError):
 
 class SpendCapExceededError(PermissionError):
     """Raised when daily live LLM spend reaches the configured cap."""
-
-
-def _load_dotenv(path: Path = Path(".env")) -> None:
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        k, v = stripped.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
 class RateLimiter:
@@ -76,19 +84,21 @@ class RateLimiter:
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
-    def check_and_record(self, client_ip: str) -> None:
-        """Record a request for client_ip or raise RateLimitExceededError."""
+    def check_and_record(self, client_ip: str, cost: int = 1) -> None:
+        """Record `cost` requests for client_ip or raise RateLimitExceededError."""
         now = self._time_fn()
         with self._lock:
-            bucket = self._hits.setdefault(client_ip, deque())
             cutoff = now - self.window_sec
+            for key in [k for k, hits in self._hits.items() if not hits or hits[-1] <= cutoff]:
+                del self._hits[key]
+            bucket = self._hits.setdefault(client_ip, deque())
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
-            if len(bucket) >= self.max_per_min:
+            if len(bucket) + cost > self.max_per_min:
                 raise RateLimitExceededError(
-                    f"Rate limit exceeded ({self.max_per_min} live requests/min). Try again soon."
+                    f"Rate limit exceeded ({self.max_per_min} requests/min). Try again soon."
                 )
-            bucket.append(now)
+            bucket.extend([now] * cost)
 
 
 class SpendGuard:
@@ -131,7 +141,7 @@ class SpendGuard:
 
 @dataclass(slots=True)
 class LoadedAgreement:
-    """In-memory handle for a parsed and indexed NDA."""
+    """In-memory handle for a parsed and indexed agreement."""
 
     agreement_id: str
     doc_id: str
@@ -140,11 +150,15 @@ class LoadedAgreement:
     parsed: ParsedAgreement
     index: AgreementIndex
     graph_ingested: bool
-
-
-def _slugify(title: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
-    return slug[:36] or "uploaded_agreement"
+    owner: str | None = None  # None means a shared library agreement
+    recovered_layout: bool = False
+    last_used: float = field(default_factory=time.monotonic)
+    versioned: VersionedAgreement | None = None
+    views: dict[frozenset[str], tuple[ParsedAgreement, AgreementIndex]] = field(
+        default_factory=dict
+    )
+    archive_index: AgreementIndex | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _serialize_passage(p: RetrievedPassage) -> dict[str, Any]:
@@ -188,15 +202,17 @@ class ArgusService:
         max_requests_per_min: int = 20,
         daily_spend_cap_usd: float | None = None,
     ) -> None:
-        _load_dotenv()
+        load_dotenv()
         self.namespace = namespace or os.environ.get("ARGUS_NAMESPACE", "argus-cnli")
         self.results_dir = Path(results_dir)
         self.data_dir = data_dir
         self._ingest_lock = threading.Lock()
         self.embedder: EmbedderProtocol = embedder or LocalEmbedder()
-        self.llm: CachedLLMClient = llm or CachedLLMClient()
+        # A visitor should get the extractive fallback quickly, not wait out a provider quota.
+        self.llm: CachedLLMClient = llm or CachedLLMClient(max_retries=2, max_retry_delay_sec=4.0)
         self.hypotheses = load_nda_hypotheses(data_dir)
         self.rate_limiter = RateLimiter(max_per_min=max_requests_per_min)
+        self.upload_limiter = RateLimiter(max_per_min=20)
         cap = (
             daily_spend_cap_usd
             if daily_spend_cap_usd is not None
@@ -206,7 +222,6 @@ class ArgusService:
         self.agreements: dict[str, LoadedAgreement] = {}
         self.graph_error: str | None = None
         self.graph: Any = None
-        self._upload_seq = 0
 
         if graph is _UNSET:
             self._init_hydradb()
@@ -223,11 +238,15 @@ class ArgusService:
             self.graph = candidate
             self.graph_error = None
         except Exception as exc:
+            logger.warning("HydraDB is unavailable: %s", exc)
             self.graph = None
-            self.graph_error = str(exc)
+            self.graph_error = type(exc).__name__
 
     def close(self) -> None:
-        """Close underlying HydraDB connection if initialized."""
+        """Remove uploads from HydraDB, then close the connection."""
+        for item in list(self.agreements.values()):
+            if item.owner is not None:
+                self._drop(item)
         if self.graph is not None and hasattr(self.graph, "close"):
             with contextlib.suppress(Exception):
                 self.graph.close()
@@ -262,6 +281,7 @@ class ArgusService:
         doc_id: str | None = None,
         source: str = "library",
         ingest_graph: bool = True,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         """Parse, index, and optionally ingest an agreement into HydraDB."""
         raw_bytes = len(text.encode("utf-8"))
@@ -277,9 +297,11 @@ class ArgusService:
         cache_dir = EMBED_CACHE_DIR if source == "library" and EMBED_CACHE_DIR.exists() else None
 
         with self._ingest_lock:
-            parsed = self._load_or_parse(
-                agreement_id, cleaned, use_cache=(source == "library")
-            )
+            recovered = False
+            if source == "library":
+                parsed = self._load_or_parse(agreement_id, cleaned, use_cache=True)
+            else:
+                parsed, recovered = parse_uploaded_agreement(cleaned, agreement_id)
             index = AgreementIndex(parsed, embedder=self.embedder, cache_dir=cache_dir)
             ingested = False
             if ingest_graph and self.graph is not None:
@@ -288,10 +310,11 @@ class ArgusService:
                     if hasattr(self.graph, "has_agreement"):
                         already = bool(self.graph.has_agreement(parsed.agreement_id))
                     if not already:
-                        self.graph.ingest_agreement_bulk(parsed)
+                        self.graph.ingest_agreement(parsed)
                     ingested = True
                 except Exception as exc:
-                    self.graph_error = str(exc)
+                    logger.exception("HydraDB ingestion failed for %s", agreement_id)
+                    self.graph_error = type(exc).__name__
 
             display_title = title.strip() or parsed.title or agreement_id
             record = LoadedAgreement(
@@ -302,24 +325,70 @@ class ArgusService:
                 parsed=parsed,
                 index=index,
                 graph_ingested=ingested,
+                owner=owner,
+                recovered_layout=recovered,
             )
             self.agreements[parsed.agreement_id] = record
         return self._summarize_loaded(record)
 
-    def upload_agreement(self, title: str, raw_text: str) -> dict[str, Any]:
-        """Handle a user-uploaded agreement, generating a unique agreement_id."""
-        with self._ingest_lock:
-            self._upload_seq += 1
-            seq = self._upload_seq
-        clean_title = title.strip() or f"Uploaded NDA #{seq}"
-        ag_id = f"upload_{seq}_{_slugify(clean_title)}"
+    def _get(self, agreement_id: str, owner: str) -> LoadedAgreement:
+        """Return an agreement visible to `owner`; other people's uploads look nonexistent."""
+        item = self.agreements.get(agreement_id)
+        if item is None or (item.owner is not None and item.owner != owner):
+            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        item.last_used = time.monotonic()
+        return item
+
+    def _drop(self, item: LoadedAgreement) -> None:
+        self.agreements.pop(item.agreement_id, None)
+        if self.graph is None or not hasattr(self.graph, "delete_agreement"):
+            return
+        try:
+            self.graph.delete_agreement(
+                [item.parsed, *(parsed for parsed, _ in item.views.values())], item.versioned
+            )
+        except Exception:
+            logger.exception("Could not remove %s from HydraDB", item.agreement_id)
+
+    def _make_room(self, owner: str) -> None:
+        uploads = sorted(
+            (a for a in list(self.agreements.values()) if a.owner is not None),
+            key=lambda a: a.last_used,
+        )
+        now = time.monotonic()
+        expired = [a for a in uploads if now - a.last_used > UPLOAD_TTL_SEC]
+        live = uploads[len(expired) :]
+        mine = [a for a in live if a.owner == owner]
+        extra = mine[: max(0, len(mine) - MAX_UPLOADS_PER_SESSION + 1)]
+        rest = [a for a in live if all(a is not e for e in extra)]
+        extra += rest[: max(0, len(rest) - MAX_UPLOADS_TOTAL + 1)]
+        for item in [*expired, *extra]:
+            self._drop(item)
+
+    def upload_agreement(
+        self, title: str, raw_text: str, *, owner: str = LOCAL_OWNER, client_ip: str = "local"
+    ) -> dict[str, Any]:
+        """Register an upload that only its owner can list, read, query or delete."""
+        self.upload_limiter.check_and_record(client_ip)
+        self._make_room(owner)
+        clean_title = title.strip() or "Uploaded agreement"
+        ag_id = f"upload_{secrets.token_hex(5)}"
         return self.register_agreement(
             agreement_id=ag_id,
             title=clean_title,
             text=raw_text,
             source="upload",
             ingest_graph=True,
+            owner=owner,
         )
+
+    def delete_agreement(self, agreement_id: str, *, owner: str = LOCAL_OWNER) -> None:
+        """Delete one of the owner's uploads from memory and HydraDB."""
+        item = self._get(agreement_id, owner)
+        if item.owner is None:
+            raise ValueError("Library agreements are shared and cannot be deleted.")
+        with item.lock:
+            self._drop(item)
 
     @staticmethod
     def _summarize_loaded(item: LoadedAgreement) -> dict[str, Any]:
@@ -333,21 +402,199 @@ class ArgusService:
             "defined_term_count": len(item.parsed.defined_terms),
             "cross_ref_count": len(item.parsed.cross_references),
             "graph_ingested": item.graph_ingested,
+            "structure_warning": structure_warning(item.parsed),
+            "recovered_layout": item.recovered_layout,
+            "amendment_count": len(item.versioned.amendments) if item.versioned else 0,
         }
 
-    def list_agreements(self) -> list[dict[str, Any]]:
-        """Return metadata summaries for all loaded library and uploaded agreements."""
-        return [self._summarize_loaded(item) for item in self.agreements.values()]
+    def list_agreements(self, *, owner: str = LOCAL_OWNER) -> list[dict[str, Any]]:
+        """Return the shared library plus the caller's own uploads."""
+        visible = [
+            item
+            for item in list(self.agreements.values())
+            if item.owner is None or item.owner == owner
+        ]
+        visible.sort(key=lambda item: item.owner is None)  # the caller's own uploads first
+        return [self._summarize_loaded(item) for item in visible]
 
-    def get_agreement_detail(self, agreement_id: str) -> dict[str, Any]:
+    def _view(
+        self, item: LoadedAgreement, as_of: date | None = None
+    ) -> tuple[ParsedAgreement, AgreementIndex]:
+        """Return the agreement as in force on `as_of` (today by default).
+
+        SelfGraph answers which section versions are in force; unamended agreements skip the lookup.
+        """
+        if item.versioned is None:
+            return item.parsed, item.index
+        day = as_of or datetime.now(UTC).date()
+        if day < item.versioned.start:
+            raise ValueError(f"This agreement begins on {item.versioned.start}.")
+        in_force = frozenset(self.graph.in_force(item.agreement_id, day))
+        if in_force not in item.views:
+            parsed = item.versioned.view(set(in_force))
+            item.views[in_force] = (parsed, AgreementIndex(parsed, embedder=self.embedder))
+        return item.views[in_force]
+
+    def add_amendment(
+        self,
+        agreement_id: str,
+        text: str,
+        *,
+        title: str = "",
+        effective_date: str | None = None,
+        owner: str = LOCAL_OWNER,
+        client_ip: str = "local",
+    ) -> dict[str, Any]:
+        """Apply an amendment to an upload and report what else it affects."""
+        item = self._get(agreement_id, owner)
+        if item.owner is None:
+            raise ValueError("Upload your own copy of the agreement to amend it.")
+        if self.graph is None or not item.graph_ingested:
+            raise ValueError("Amendments need HydraDB, which is not available right now.")
+        if len(text.encode("utf-8")) > MAX_UPLOAD_BYTES:
+            raise PayloadTooLargeError("Amendment is too large.")
+        self.upload_limiter.check_and_record(client_ip)
+
+        cleaned = strip_html_to_text(text)
+        parsed = parse_amendment(cleaned)
+        effective = parse_date(effective_date) if effective_date else parsed.effective_date
+        if effective_date and effective is None:
+            raise ValueError("Effective date must look like 2026-06-01.")
+        if effective is None:
+            raise ValueError("No effective date was found in the amendment. Enter one.")
+
+        with item.lock:
+            # Work on a copy so a failed graph write leaves the agreement unchanged.
+            versioned = (
+                VersionedAgreement(item.parsed, find_agreement_date(self._opening(item.parsed)))
+                if item.versioned is None
+                else deepcopy(item.versioned)
+            )
+            number = len(versioned.amendments) + 1
+            if number > MAX_AMENDMENTS:
+                raise ValueError(f"An agreement can hold {MAX_AMENDMENTS} amendments.")
+            amendment_id = f"{item.agreement_id}::amendment:{number}"
+            clean_title = title.strip()[:120] or f"Amendment {number}"
+            applied, created = versioned.apply(
+                parsed,
+                amendment_id=amendment_id,
+                title=clean_title,
+                text=cleaned,
+                effective=effective,
+            )
+            if not created:
+                details = " ".join(applied.unresolved[:3])
+                raise ValueError(f"No section change could be applied. {details}".strip())
+
+            if item.versioned is None:
+                self.graph.record_versions(item.agreement_id, versioned.original_versions())
+            before = versioned.view(self.graph.in_force(item.agreement_id, effective))
+            self.graph.record_versions(
+                item.agreement_id,
+                created,
+                sequence=number,
+                amendment=(amendment_id, clean_title),
+            )
+            after = versioned.view(self.graph.in_force(item.agreement_id, effective))
+            before_ids = {c.source_id for c in before.clauses}
+            after_ids = {c.source_id for c in after.clauses}
+            old_terms = definition_paragraphs(before)
+            new_terms = definition_paragraphs(after)
+            changed_terms = sorted(
+                t
+                for t in old_terms.keys() | new_terms.keys()
+                if old_terms.get(t) != new_terms.get(t)
+            )
+            self.graph.ingest_amended_clauses(
+                after, after_ids - before_ids, changed_terms, effective=effective
+            )
+            applied.impact = self.graph.impact(
+                section_ids=[str(c["section_id"]) for c in applied.changes],
+                changed_term_ids=changed_terms,
+                in_force_clause_ids=after_ids,
+            )
+            clause_by_id = {c.source_id: c for c in after.clauses}
+            term_names = {t.term_id: t.name for t in [*before.defined_terms, *after.defined_terms]}
+            for hit in applied.impact:
+                clause = clause_by_id[str(hit["source_id"])]
+                hit["section_num"] = clause.section_num
+                hit["text"] = clause.text
+                hit["label"] = term_names.get(str(hit["label"]), hit["label"])
+            item.versioned = versioned
+            item.archive_index = None
+        return self.get_timeline(agreement_id, owner=owner)
+
+    @staticmethod
+    def _opening(parsed: ParsedAgreement) -> str:
+        """The agreement date is stated up front; later dates belong to other events."""
+        return "\n".join(s.text for s in parsed.sections[:1])[:3000]
+
+    def get_timeline(self, agreement_id: str, *, owner: str = LOCAL_OWNER) -> dict[str, Any]:
+        """Return amendments, section version windows, and the impact of each change."""
+        item = self._get(agreement_id, owner)
+        versioned = item.versioned
+        if versioned is None:
+            return {"agreement_id": agreement_id, "start": None, "amendments": [], "sections": []}
+        sections = []
+        for sid in versioned.order:
+            versions = [versioned.versions[v] for v in versioned.by_section[sid]]
+            sections.append(
+                {
+                    "section_num": versions[0].section_num,
+                    "title": versions[-1].title or versions[0].title,
+                    "versions": [
+                        {
+                            "number": v.number,
+                            "from": None if v.effective == UNKNOWN_START else str(v.effective),
+                            "until": str(versions[i + 1].effective)
+                            if i + 1 < len(versions)
+                            else None,
+                            "deleted": v.deleted,
+                            "text": v.text,
+                            "source": v.source,
+                        }
+                        for i, v in enumerate(versions)
+                    ],
+                }
+            )
+        return {
+            "agreement_id": agreement_id,
+            "start": str(versioned.start) if versioned.start_known else None,
+            "amendments": [
+                {
+                    "amendment_id": a.amendment_id,
+                    "title": a.title,
+                    "effective": str(a.effective),
+                    "changes": a.changes,
+                    "unresolved": a.unresolved,
+                    "impact": a.impact,
+                }
+                for a in versioned.amendments
+            ],
+            "sections": sections,
+        }
+
+    def _archive(self, item: LoadedAgreement) -> AgreementIndex:
+        """Index the original plus every amendment as plain text, as ordinary RAG would."""
+        assert item.versioned is not None
+        if item.archive_index is None:
+            everything = deepcopy(item.parsed)
+            for a in item.versioned.amendments:
+                extra = parse_agreement(a.text, agreement_id=a.amendment_id)
+                everything.sections.extend(extra.sections)
+                everything.clauses.extend(extra.clauses)
+            item.archive_index = AgreementIndex(everything, embedder=self.embedder)
+        return item.archive_index
+
+    def get_agreement_detail(
+        self, agreement_id: str, *, owner: str = LOCAL_OWNER, as_of: date | None = None
+    ) -> dict[str, Any]:
         """Return metadata, sections, and Definition Explorer graph edges for one agreement."""
-        item = self.agreements.get(agreement_id)
-        if item is None:
-            raise KeyError(f"Unknown agreement_id: {agreement_id}")
-
-        clauses_by_id = {c.source_id: c for c in item.parsed.clauses}
+        item = self._get(agreement_id, owner)
+        parsed, _ = self._view(item, as_of)
+        clauses_by_id = {c.source_id: c for c in parsed.clauses}
         definitions: list[dict[str, Any]] = []
-        for term in item.parsed.defined_terms:
+        for term in parsed.defined_terms:
             def_clause = clauses_by_id.get(term.definition_clause_id)
             usage_clauses = [
                 {
@@ -355,7 +602,7 @@ class ArgusService:
                     "section_num": c.section_num,
                     "text": c.text[:260] + ("..." if len(c.text) > 260 else ""),
                 }
-                for c in item.parsed.clauses
+                for c in parsed.clauses
                 if term.term_id in c.defined_terms_used
             ]
             definitions.append(
@@ -387,17 +634,20 @@ class ArgusService:
                     if (c := clauses_by_id.get(cid)) is not None
                 ],
             }
-            for s in item.parsed.sections
+            for s in parsed.sections
         ]
         summary = self._summarize_loaded(item)
         summary["sections"] = sections
         summary["definitions"] = definitions
-        summary["party_aliases"] = item.parsed.party_aliases
+        summary["party_aliases"] = parsed.party_aliases
         return summary
 
-    def _retrieve(self, item: LoadedAgreement, query: str) -> RetrievalOutput:
+    def _retrieve(
+        self, item: LoadedAgreement, query: str, as_of: date | None = None
+    ) -> RetrievalOutput:
+        _, index = self._view(item, as_of)
         if self.graph is not None and item.graph_ingested:
-            return item.index.retrieve_ours(
+            return index.retrieve_ours(
                 query,
                 graph=self.graph,
                 top_k=2,
@@ -405,8 +655,14 @@ class ArgusService:
                 hops=1,
                 passages_per_hop=2,
                 token_budget=4000,
+                only_in_force=item.versioned is not None,
             )
-        return item.index.retrieve_hybrid(query, top_k=2, alpha=0.5, token_budget=4000)
+        return index.retrieve_hybrid(query, top_k=2, alpha=0.5, token_budget=4000)
+
+    def _graph_status(self, item: LoadedAgreement, ret: RetrievalOutput) -> str:
+        if self.graph is None or not item.graph_ingested:
+            return "offline"
+        return "expanded" if any(p.origin == "graph" for p in ret.passages) else "no_links"
 
     def _evaluate_hypothesis(
         self,
@@ -428,7 +684,13 @@ class ArgusService:
         try:
             if live:
                 self.spend_guard.check_budget()
-            resp = self.llm.complete(prompt, choices=CNLI_CHOICES, passage_ids=pids, live=live)
+            resp = self.llm.complete(
+                prompt,
+                choices=CNLI_CHOICES,
+                passage_ids=pids,
+                live=live,
+                store=item.owner is None,  # never write private contract text to disk
+            )
             answer = resp.answer or "Unparsed"
             rationale = resp.rationale
             cited = resp.cited_source_ids
@@ -440,9 +702,11 @@ class ArgusService:
             raise
         except RuntimeError as exc:
             if "Cache miss" not in str(exc):
-                rationale = f"LLM error: {exc}"
+                logger.warning("LLM call failed: %s", exc)
+                rationale = LLM_UNAVAILABLE
         except Exception as exc:
-            rationale = f"LLM error: {exc}"
+            logger.warning("LLM call failed: %s", exc)
+            rationale = LLM_UNAVAILABLE
 
         return {
             "hypothesis_id": hyp["id"],
@@ -455,6 +719,7 @@ class ArgusService:
             "cost_usd": round(cost_usd, 6),
             "retrieval_ms": round(ret.retrieval_ms, 2),
             "graph_ms": round(ret.graph_ms, 2),
+            "graph_status": self._graph_status(item, ret),
             "graph_paths": [p.path for p in ret.passages if p.path],
             "passages": [_serialize_passage(p) for p in ret.passages],
         }
@@ -465,14 +730,13 @@ class ArgusService:
         *,
         live: bool = False,
         client_ip: str = "local",
+        owner: str = LOCAL_OWNER,
     ) -> dict[str, Any]:
         """Run the 17-point NDA review using graph retrieval and cached/live LLM answers."""
-        item = self.agreements.get(agreement_id)
-        if item is None:
-            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        item = self._get(agreement_id, owner)
 
         if live:
-            self.rate_limiter.check_and_record(client_ip)
+            self.rate_limiter.check_and_record(client_ip, cost=len(self.hypotheses))
             self.spend_guard.check_budget()
 
         rows = [
@@ -499,11 +763,10 @@ class ArgusService:
         *,
         live: bool = True,
         client_ip: str = "local",
+        owner: str = LOCAL_OWNER,
     ) -> dict[str, Any]:
         """Evaluate a single hypothesis row for progressive UI scoring."""
-        item = self.agreements.get(agreement_id)
-        if item is None:
-            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        item = self._get(agreement_id, owner)
         hyp = next((h for h in self.hypotheses if h["id"] == hypothesis_id), None)
         if hyp is None:
             raise KeyError(f"Unknown hypothesis_id: {hypothesis_id}")
@@ -538,8 +801,9 @@ class ArgusService:
                 self.spend_guard.record(cost_usd)
                 return answer_text, "llm", cost_usd
             except Exception as exc:
+                logger.warning("LLM call failed: %s", exc)
                 return (
-                    _build_extractive_answer(clean_q, ret.passages, f"LLM unavailable: {exc}"),
+                    _build_extractive_answer(clean_q, ret.passages, LLM_UNAVAILABLE),
                     "extractive",
                     0.0,
                 )
@@ -553,16 +817,16 @@ class ArgusService:
         *,
         live: bool = True,
         client_ip: str = "local",
+        owner: str = LOCAL_OWNER,
+        as_of: date | None = None,
     ) -> dict[str, Any]:
         """Answer a free-text question on a loaded agreement with graph paths and citations."""
-        item = self.agreements.get(agreement_id)
-        if item is None:
-            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        item = self._get(agreement_id, owner)
         clean_q = question.strip()
         if not clean_q:
             raise ValueError("Question cannot be empty.")
 
-        ret = self._retrieve(item, clean_q)
+        ret = self._retrieve(item, clean_q, as_of)
         if live and self.llm.api_key:
             self.rate_limiter.check_and_record(client_ip)
         answer_text, mode, cost_usd = self._answer_from_retrieval(clean_q, ret, live=live)
@@ -576,6 +840,8 @@ class ArgusService:
             "cost_usd": round(cost_usd, 6),
             "retrieval_ms": round(ret.retrieval_ms, 2),
             "graph_ms": round(ret.graph_ms, 2),
+            "graph_status": self._graph_status(item, ret),
+            "as_of": str(as_of) if as_of else None,
             "total_tokens": ret.total_tokens,
             "graph_paths": [p.path for p in ret.passages if p.path],
             "passages": [_serialize_passage(p) for p in ret.passages],
@@ -588,24 +854,29 @@ class ArgusService:
         *,
         live: bool = False,
         client_ip: str = "local",
+        owner: str = LOCAL_OWNER,
+        as_of: date | None = None,
     ) -> dict[str, Any]:
         """Compare flat Vector RAG vs Argus HydraDB retrieval side-by-side on one question."""
-        item = self.agreements.get(agreement_id)
-        if item is None:
-            raise KeyError(f"Unknown agreement_id: {agreement_id}")
+        item = self._get(agreement_id, owner)
         clean_q = question.strip()
         if not clean_q:
             raise ValueError("Question cannot be empty.")
 
-        vec_ret = item.index.retrieve_vector(clean_q, top_k=2, token_budget=4000)
-        ours_ret = self._retrieve(item, clean_q)
-        vector_ids = {p.source_id for p in vec_ret.passages}
-        added_by_graph_ids = [
-            p.source_id for p in ours_ret.passages if p.source_id not in vector_ids
+        in_force_ids = {c.source_id for c in self._view(item, as_of)[0].clauses}
+        vec_index = self._archive(item) if item.versioned is not None else item.index
+        vec_ret = vec_index.retrieve_vector(clean_q, top_k=2, token_budget=4000)
+        ours_ret = self._retrieve(item, clean_q, as_of)
+        # Keyword search also finds clauses vector search misses; only graph hits count as graph.
+        added_by_graph_ids = [p.source_id for p in ours_ret.passages if p.origin == "graph"]
+        superseded_ids = [
+            p.source_id
+            for p in vec_ret.passages
+            if p.source_id not in in_force_ids and "::amendment:" not in p.source_id
         ]
 
         if live and self.llm.api_key:
-            self.rate_limiter.check_and_record(client_ip)
+            self.rate_limiter.check_and_record(client_ip, cost=2)
         vec_ans, vec_mode, vec_cost = self._answer_from_retrieval(clean_q, vec_ret, live=live)
         ours_ans, ours_mode, ours_cost = self._answer_from_retrieval(clean_q, ours_ret, live=live)
         active_mode = "llm" if "llm" in {vec_mode, ours_mode} else "extractive"
@@ -616,7 +887,10 @@ class ArgusService:
             "mode": active_mode,
             "model_id": self.llm.model_id if active_mode == "llm" else "extractive",
             "graph_active": bool(self.graph is not None and item.graph_ingested),
+            "graph_status": self._graph_status(item, ours_ret),
+            "as_of": str(as_of) if as_of else None,
             "added_by_graph_ids": added_by_graph_ids,
+            "superseded_ids": superseded_ids,
             "vector": {
                 "answer": vec_ans,
                 "mode": vec_mode,
@@ -651,6 +925,19 @@ class ArgusService:
             return split, path
         return None, None
 
+    def _checkable_split(self) -> str | None:
+        """First recorded split covering loaded agreements (test NDAs are not bundled)."""
+        order = ("test", "test50", "dev200", "dev", "dev50", "dev200_n30")
+        files = self.results_dir.glob("cnli_*_ours.json")
+        names = [p.stem[len("cnli_") : -len("_ours")] for p in files]
+        for split in sorted(names, key=lambda n: (order.index(n) if n in order else len(order), n)):
+            path = self.results_dir / f"cnli_{split}_ours.json"
+            for pred in json.loads(path.read_text(encoding="utf-8")).get("predictions", []):
+                doc = str(pred.get("doc_id", ""))
+                if doc in self.agreements or f"cnli_{doc}" in self.agreements:
+                    return split
+        return None
+
     def get_benchmark_results(self) -> dict[str, Any]:
         """Load committed benchmark summary and stratified sample predictions (wins & losses)."""
         split, summary_path = self._find_summary_path()
@@ -679,9 +966,13 @@ class ArgusService:
 
     def verify_parity(self, sample_count: int = 5) -> dict[str, Any]:
         """Re-run live HydraDB retrieval for recorded test/dev samples and compare passage IDs."""
-        split, summary_path = self._find_summary_path()
-        if summary_path is None or split is None:
-            return {"status": "skipped", "reason": "No benchmark summary JSON found.", "checked": 0}
+        split = self._checkable_split()
+        if split is None:
+            return {
+                "status": "skipped",
+                "reason": "No recorded predictions match the loaded library agreements.",
+                "checked": 0,
+            }
 
         if self.graph is None:
             return {
@@ -764,14 +1055,15 @@ class ArgusService:
                 self.graph.has_agreement("__health_probe__")
                 hydradb_ok = True
             except Exception as exc:
-                self.graph_error = str(exc)
+                logger.warning("HydraDB health probe failed: %s", exc)
+                self.graph_error = type(exc).__name__
 
         return {
             "status": "ok",
             "hydradb": hydradb_ok,
             "hydradb_error": None if hydradb_ok else self.graph_error,
             "namespace": self.namespace,
-            "agreements_loaded": len(self.agreements),
+            "agreements_loaded": sum(a.owner is None for a in list(self.agreements.values())),
             "model_id": self.llm.model_id,
             "live_llm_configured": bool(self.llm.api_key),
             "daily_spend_usd": round(self.spend_guard.spent_usd, 6),

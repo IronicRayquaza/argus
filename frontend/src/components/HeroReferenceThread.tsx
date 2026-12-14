@@ -19,7 +19,7 @@ const TRACE_TARGETS: Record<
 > = {
   term: {
     label: "Confidential Information",
-    edgeLabel: "Follows defined term link (20.9 ms)",
+    edgeLabel: "Follows defined term link",
     targetSection: "Section 1(a) — Definition",
     targetText:
       '"Confidential Information" includes technical, business, and spoken information summarized within 30 days.',
@@ -27,7 +27,7 @@ const TRACE_TARGETS: Record<
   },
   ref: {
     label: "Section 3",
-    edgeLabel: "Follows section cross-reference (20.9 ms)",
+    edgeLabel: "Follows section cross-reference",
     targetSection: "Section 3(b) — Exceptions",
     targetText:
       "Notice required before legal disclosure; one backup copy may be kept after the contract ends.",

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import random
 import statistics
 import subprocess
@@ -13,18 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.answer import CachedLLMClient, build_prompt
+from core.config import contract_nli_dir, load_dotenv
 from core.graph import ArgusGraph
 from core.parser import ParsedAgreement, parse_agreement
 from core.retrieve import AgreementIndex, LocalEmbedder, RetrievalOutput, RetrievedPassage
 
 from .dataset import compute_evidence_recall
 
-DEFAULT_CNLI_DIR = Path(
-    os.environ.get(
-        "CONTRACTNLI_DATA_DIR",
-        r"D:\argus-data\contract-nli\extracted\contract-nli",
-    )
-)
+load_dotenv()
+DEFAULT_CNLI_DIR = contract_nli_dir()
 CNLI_PARSED_CACHE_DIR = Path("benchmark/cache/cnli_parsed")
 CNLI_EMBED_CACHE_DIR = Path("benchmark/cache/embeddings")
 CNLI_DEV_SLICE_PATH = Path("benchmark/cnli_dev_slice_200.json")
@@ -51,17 +47,6 @@ class ContractNLIExample:
     gold_text: str
 
 
-def _load_dotenv(path: Path = Path(".env")) -> None:
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-
-
 def _git_commit() -> str:
     try:
         res = subprocess.run(
@@ -84,7 +69,13 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 def _load_split_json(data_dir: Path, split: str) -> dict:
-    return json.loads((data_dir / f"{split}.json").read_text(encoding="utf-8"))
+    path = data_dir / f"{split}.json"
+    if not path.exists():
+        raise SystemExit(
+            f"ContractNLI file not found: {path}\nDownload the dataset from "
+            "https://stanfordnlp.github.io/contract-nli/ and set CONTRACTNLI_DATA_DIR in .env."
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _extract_gold_text(doc: dict, span_indices: list[int]) -> str:
@@ -236,8 +227,12 @@ def _load_or_parse_nda(doc: dict) -> ParsedAgreement:
 
 
 def run_build_graph(data_dir: Path, split: str, namespace: str) -> None:
-    """Parse ContractNLI NDAs and bulk-ingest them into HydraDB."""
-    raw_split = "dev" if split == "dev200" else split
+    """Parse ContractNLI NDAs and insert them into HydraDB through SelfGraph."""
+    if split == "all":
+        for part in ("dev", "test"):
+            run_build_graph(data_dir, part, namespace)
+        return
+    raw_split = "test" if split in TEST_SPLITS else "dev"
     data = _load_split_json(data_dir, raw_split)
     docs = data["documents"]
     graph = ArgusGraph(namespace=namespace)
@@ -247,7 +242,7 @@ def run_build_graph(data_dir: Path, split: str, namespace: str) -> None:
     try:
         for idx, doc in enumerate(docs, 1):
             parsed = _load_or_parse_nda(doc)
-            stats = graph.ingest_agreement_bulk(parsed)
+            stats = graph.ingest_agreement(parsed)
             total_entities += stats["entities"]
             total_relations += stats["relations"]
             if idx % 20 == 0 or idx == len(docs):
@@ -406,7 +401,6 @@ def run_eval(
     test_lock_path: Path = TEST_LOCK_PATH,
 ) -> None:
     """Evaluate a system on ContractNLI dev200 / dev / test."""
-    _load_dotenv()
     rerun_reason = getattr(args, "rerun_reason", None)
     enforce_test_lock(
         split=args.split,
@@ -436,6 +430,15 @@ def run_eval(
     )
 
     graph = ArgusGraph(namespace=args.namespace) if args.system == "ours" else None
+    if graph is not None:
+        # A fresh database needs no separate build step for the slice under evaluation.
+        missing = [
+            did for did in doc_ids if not graph.has_agreement(indexes[did].parsed.agreement_id)
+        ]
+        for did in missing:
+            graph.ingest_agreement(indexes[did].parsed)
+        if missing:
+            print(f"Inserted {len(missing)} agreements into HydraDB through SelfGraph", flush=True)
     llm = None if args.retrieval_only else CachedLLMClient()
 
     recalls: list[float] = []
@@ -515,7 +518,8 @@ def run_eval(
                 costs.append(resp.cost_usd)
                 in_tokens.append(resp.prompt_tokens)
                 out_tokens.append(resp.completion_tokens)
-                llm_times.append(resp.latency_ms)
+                if resp.latency_ms > 0:
+                    llm_times.append(resp.latency_ms)
                 predictions.append(
                     {
                         "example_id": ex_item.example_id,
@@ -582,8 +586,9 @@ def run_eval(
         summary["total_cost_usd"] = round(sum(costs), 4)
         summary["mean_prompt_tokens"] = round(statistics.mean(in_tokens), 1)
         summary["mean_completion_tokens"] = round(statistics.mean(out_tokens), 1)
-        summary["llm_ms_p50"] = round(_percentile(llm_times, 50), 2)
-        summary["llm_ms_p95"] = round(_percentile(llm_times, 95), 2)
+        summary["llm_ms_measured"] = len(llm_times)
+        summary["llm_ms_p50"] = round(_percentile(llm_times, 50), 2) if llm_times else None
+        summary["llm_ms_p95"] = round(_percentile(llm_times, 95), 2) if llm_times else None
 
         results_dir.mkdir(parents=True, exist_ok=True)
         log_name = "cnli_test_runs.jsonl" if args.split in TEST_SPLITS else CNLI_DEV_RUNS_LOG.name
@@ -617,8 +622,8 @@ def main() -> None:
     parser.add_argument("--eval", action="store_true")
     parser.add_argument(
         "--split",
-        choices=["dev50", "dev200", "dev", "test50", "test"],
-        default="dev200",
+        choices=["dev50", "dev200", "dev", "test50", "test", "all"],
+        default="dev50",
     )
     parser.add_argument(
         "--system",
@@ -655,6 +660,8 @@ def main() -> None:
     if args.build_graph:
         run_build_graph(data_dir=data_dir, split=args.split, namespace=args.namespace)
     if args.eval:
+        if args.split == "all":
+            parser.error("--split all is only valid with --build-graph")
         run_eval(args)
 
 

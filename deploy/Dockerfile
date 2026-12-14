@@ -4,7 +4,8 @@ WORKDIR /frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+# next/font downloads from Google Fonts at build time and occasionally fails, so retry.
+RUN npm run build || npm run build || npm run build
 
 FROM ghcr.io/hydra-db/hydradb:0.5.0
 
@@ -29,7 +30,8 @@ COPY --from=frontend-builder /frontend/out ./frontend/out
 RUN python3 -m venv /argus/.venv \
     && /argus/.venv/bin/pip install --no-cache-dir .
 
-ENV FASTEMBED_CACHE_PATH=/argus/.cache/fastembed \
+ENV LLM_MODEL=openai/gpt-oss-120b \
+    FASTEMBED_CACHE_PATH=/argus/.cache/fastembed \
     OMP_NUM_THREADS=1 \
     MALLOC_ARENA_MAX=2 \
     PYTHONUNBUFFERED=1

@@ -45,7 +45,7 @@ class _DummyGraph:
     def has_agreement(self, agreement_id: str) -> bool:
         return agreement_id in self.ingested_ids
 
-    def ingest_agreement_bulk(self, parsed) -> dict[str, int]:
+    def ingest_agreement(self, parsed) -> dict[str, int]:
         self.ingested_ids.append(parsed.agreement_id)
         return {"entities": len(parsed.clauses), "relations": len(parsed.cross_references)}
 
@@ -283,11 +283,9 @@ def test_compare_endpoint_returns_vector_and_ours_delta(tmp_path: Path) -> None:
     assert len(payload["vector"]["passages"]) >= 1
     assert len(payload["ours"]["passages"]) >= 1
     assert isinstance(payload["added_by_graph_ids"], list)
-    vec_ids = {p["source_id"] for p in payload["vector"]["passages"]}
-    expected_added = [
-        p["source_id"] for p in payload["ours"]["passages"] if p["source_id"] not in vec_ids
-    ]
-    assert payload["added_by_graph_ids"] == expected_added
+    # No graph is attached, so nothing may be credited to it, whatever keyword search added.
+    assert payload["added_by_graph_ids"] == []
+    assert payload["graph_status"] == "offline"
 
 
 def _make_sample_pdf_bytes(text: str) -> bytes:

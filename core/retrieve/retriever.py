@@ -220,7 +220,7 @@ class AgreementIndex:
         extra_count: int = 4,
         token_budget: int = 4000,
     ) -> RetrievalOutput:
-        """Non-graph control filling the extra slots with adjacent/next-ranked clauses."""
+        """Non-graph control: adjacent clauses (in any section), then next-ranked ones."""
         t0 = time.perf_counter()
         order, combined = self._hybrid_rank(query, alpha=alpha)
         seed_indices = [int(i) for i in order[:top_k]]
@@ -288,6 +288,7 @@ class AgreementIndex:
         hops: int = 1,
         passages_per_hop: int = 4,
         token_budget: int = 4000,
+        only_in_force: bool = False,
     ) -> RetrievalOutput:
         """Argus retrieval: hybrid seeds + anchored HydraDB graph expansion."""
         t0 = time.perf_counter()
@@ -308,6 +309,7 @@ class AgreementIndex:
             term_degrees=self.term_degrees,
             max_hub_degree=max_hub_degree,
             candidate_scorer=_candidate_score,
+            **({"allowed_source_ids": set(self.clause_by_sid)} if only_in_force else {}),
         )
 
         path_by_target: dict[str, GraphPath] = {

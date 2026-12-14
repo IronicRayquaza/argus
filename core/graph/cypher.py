@@ -10,22 +10,6 @@ CYPHER_HAS_ENTITY = (
     "MATCH (n:Entity {id: $iid}) WHERE NOT n.ns <> $ns RETURN n.sid AS sid LIMIT 1"
 )
 
-# Bulk UNWIND upserts matching SelfGraph's HydraDB (:Entity)-[:RELATES]->(:Entity) schema.
-CYPHER_BULK_MERGE_ENTITIES = (
-    "UNWIND $rows AS row "
-    "MERGE (n {id: row.id}) "
-    "SET n:Entity, n.sid = row.sid, n.ns = row.ns, n.label = row.label, "
-    "n.type = row.type, n.name = row.name"
-)
-
-CYPHER_BULK_CREATE_RELATIONS = (
-    "UNWIND $rows AS row "
-    "MATCH (a:Entity {id: row.f}), (b:Entity {id: row.t}) "
-    "MERGE (a)-[r:RELATES {id: row.id}]->(b) "
-    "SET r.ns = row.ns, r.etype = row.etype, r.fa = row.fa, "
-    "r.tb = row.tb, r.is_current = row.is_current"
-)
-
 # 1-hop: Seed Clause -> DefinedTerm via USES_TERM (seeking on indexed integer id).
 CYPHER_CLAUSE_USES_TERM = (
     "MATCH (c:Entity)-[r:RELATES]->(t:Entity) "
@@ -68,4 +52,20 @@ CYPHER_TERM_USAGES = (
     "WHERE t.id = $term_iid AND NOT t.ns <> $ns "
     "AND r.etype = 'USES_TERM' AND r.is_current = true "
     "RETURN c.sid AS clause_sid, c.name AS clause_name"
+)
+
+# Amendment impact: every clause that uses a term whose definition changed (reverse walk).
+CYPHER_TERMS_USED_BY = (
+    "MATCH (c:Entity)-[r:RELATES]->(t:Entity) "
+    "WHERE t.id IN $term_iids AND NOT t.ns <> $ns "
+    "AND r.etype = 'USES_TERM' AND r.is_current = true "
+    "RETURN c.name AS clause_name, t.id AS term_iid, t.name AS term_name"
+)
+
+# Amendment impact: every clause that cites a changed section (reverse walk).
+CYPHER_SECTION_REFERRERS = (
+    "MATCH (c:Entity)-[r:RELATES]->(s:Entity) "
+    "WHERE s.id IN $sec_iids AND NOT s.ns <> $ns "
+    "AND r.etype = 'REFERS_TO' AND r.is_current = true "
+    "RETURN c.name AS clause_name, s.name AS sec_name"
 )

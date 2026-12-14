@@ -92,39 +92,31 @@ def test_hydradb_ingest_and_expand_seeds():
     not _hydradb_reachable(),
     reason="Local HydraDB node not running on 127.0.0.1:7687",
 )
-def test_hydradb_bulk_ingest_parity_with_selfgraph():
-    parsed = parse_agreement(SAMPLE_FOR_GRAPH, agreement_id="graph_bulk_0")
-    graph = ArgusGraph(namespace="argus-test-bulk")
+def test_selfgraph_schema_evidence_and_cleanup():
+    from selfgraph import Extraction, RelationInput, entity_id
+
+    from core.graph.store import clause_eid
+
+    parsed = parse_agreement(SAMPLE_FOR_GRAPH, agreement_id="graph_schema_0")
+    graph = ArgusGraph(namespace="argus-test-schema")
     try:
-        stats = graph.ingest_agreement_bulk(parsed)
-        assert stats["entities"] > 0
-        assert stats["relations"] > 0
-        assert graph.has_agreement("graph_bulk_0")
+        graph.ingest_agreement(parsed)
+        sg = graph._graph
+        clause = next(c for c in parsed.clauses if c.section_num == "5.3")
+        uses = sg.relations.list(from_entity=clause_eid(clause.source_id), type="USES_TERM")
+        assert uses.items
+        quotes = [e.quote for e in sg.relations.evidence(uses.items[0].id).items]
+        assert any(q and q in clause.text for q in quotes)
 
-        sec53_clause = next(c for c in parsed.clauses if c.section_num == "5.3")
-        sec11_clause = next(
-            c for c in parsed.clauses if c.section_num == "1.1" and "Superior Proposal" in c.text
+        # The ontology is enforced: a term cannot contain a clause.
+        term = entity_id("DefinedTerm", parsed.defined_terms[0].term_id)
+        bad = RelationInput(
+            from_entity=term, type="CONTAINS", to_entity=clause_eid(clause.source_id)
         )
-        res = graph.expand_seeds([sec53_clause.source_id], hops=1, passages_per_hop=4)
-        assert sec11_clause.source_id in res.expanded_source_ids
-        assert any("USES_TERM" in p.edge_chain for p in res.paths)
+        with pytest.raises(Exception, match="(?i)schema|CONTAINS|type"):
+            sg.insert.facts(Extraction(relations=[bad]), source_id="bad")
 
-        sec21_clause = next(c for c in parsed.clauses if c.section_num == "2.1")
-        res_ref = graph.expand_seeds([sec21_clause.source_id], hops=1, passages_per_hop=4)
-        assert sec53_clause.source_id in res_ref.expanded_source_ids
-        assert any("REFERS_TO" in p.edge_chain for p in res_ref.paths)
-
-        # Verify hub skipping filters high-degree terms while keeping low-degree terms
-        sup_term_id = next(t.term_id for t in parsed.defined_terms if t.name == "Superior Proposal")
-        co_term_id = next(t.term_id for t in parsed.defined_terms if t.name == "Company")
-        res_antihub = graph.expand_seeds(
-            [sec53_clause.source_id],
-            hops=1,
-            passages_per_hop=4,
-            term_degrees={sup_term_id: 2, co_term_id: 400},
-            max_hub_degree=25,
-        )
-        assert sec11_clause.source_id in res_antihub.expanded_source_ids
-        assert not any("USES_TERM(company)" in p.label for p in res_antihub.paths)
+        graph.delete_agreement([parsed], None)
+        assert not graph.has_agreement("graph_schema_0")
     finally:
         graph.close()

@@ -63,6 +63,19 @@ const SYSTEM_LABELS: Record<string, string> = {
   ours: "Argus with links (ours)",
 };
 
+function outcomeText(summary: { split: string; systems: Record<string, SystemSummary> }): string {
+  const { ours, hybrid, vector } = summary.systems;
+  if (!ours || !hybrid) return "";
+  const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
+  const set = summary.split.startsWith("test") ? "held-out test questions" : "development questions";
+  const versus =
+    ours.accuracy === hybrid.accuracy
+      ? `the same as keyword + AI search`
+      : `against ${pct(hybrid.accuracy)} for keyword + AI search`;
+  const base = vector ? ` and ${pct(vector.accuracy)} for AI search alone` : "";
+  return `On ${ours.n} ${set}, Argus answers ${pct(ours.accuracy)} correctly, ${versus}${base}. The sample is too small to show that links improve accuracy on single NDAs.`;
+}
+
 export function BenchmarkPageClient() {
   const [data, setData] = useState<BenchmarkApiPayload | null>(null);
   const [filter, setFilter] = useState<"all" | "wins" | "misses">("all");
@@ -115,7 +128,9 @@ export function BenchmarkPageClient() {
         </div>
         <div className="flex flex-col gap-4 lg:col-span-5 lg:col-start-8 lg:items-end lg:text-right">
           <p className="type-lead max-w-[46ch] text-[var(--ink-muted)]">
-            Every search method uses the exact same AI model and reading budget for a fair test.
+            {data
+              ? outcomeText(data.summary)
+              : "Every method uses the same AI model, prompt, and reading limit."}
           </p>
           <div className="flex flex-wrap justify-end gap-6 font-heading text-[0.9375rem]">
             <a
@@ -159,8 +174,8 @@ export function BenchmarkPageClient() {
               <th className="px-4 py-3.5 text-right">Accuracy</th>
               <th className="px-4 py-3.5 text-right">Balance (F1)</th>
               <th className="px-4 py-3.5 text-right">Evidence Found</th>
-              <th className="px-4 py-3.5 text-right">Words Read</th>
-              <th className="px-4 py-3.5 text-right">Lookup Speed</th>
+              <th className="px-4 py-3.5 text-right">Text Read</th>
+              <th className="px-4 py-3.5 text-right">Search Time</th>
               <th className="px-4 py-3.5 text-right">Cost / Q</th>
               <th className="px-4 py-3.5">Gain vs Method (95% range)</th>
               <th className="px-4 py-3.5 text-right">Significance (p)</th>
@@ -173,7 +188,7 @@ export function BenchmarkPageClient() {
               const comp = comps[sysName];
               const latMs = (row.retrieval_ms_p50 + row.graph_ms_p50).toFixed(1);
               const ciStr = isOurs
-                ? "Argus target"
+                ? "-"
                 : comp
                   ? `${comp.delta_pp >= 0 ? "+" : ""}${comp.delta_pp.toFixed(2)} pts [${comp.ci95_low_pp.toFixed(2)}, ${comp.ci95_high_pp.toFixed(2)}]`
                   : "-";
@@ -247,7 +262,7 @@ export function BenchmarkPageClient() {
               </strong>{" "}
               {typeof verifyState.checked === "number" && (
                 <span>
-                  ({verifyState.matched || 0}/{verifyState.checked} clauses matched)
+                  ({verifyState.matched || 0}/{verifyState.checked} questions matched)
                 </span>
               )}
               {verifyState.reason && (
@@ -268,7 +283,7 @@ export function BenchmarkPageClient() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-4 lg:col-span-6 lg:col-start-7">
             <p className="type-small text-[var(--ink-muted)]">
-              Real test answers including mistakes — nothing cherry-picked.
+              The first six right and first six wrong answers in the saved file.
             </p>
             <div className="flex gap-2">
               {(
