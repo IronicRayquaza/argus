@@ -10,4 +10,6 @@ export const SITE_LINKS = {
     "https://github.com/PrathamS1/argus/blob/main/docs/CHALLENGES.md",
   benchmarkRepo:
     "https://github.com/PrathamS1/argus/blob/main/benchmark/README.md",
+  goToMarket:
+    "https://github.com/PrathamS1/argus/blob/main/docs/GO_TO_MARKET.md",
 } as const;

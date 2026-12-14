@@ -14,9 +14,9 @@ Self-contained evaluation harness comparing flat RAG baselines against HydraDB +
 
 ## Frozen Hyperparameters
 
-- Dataset: **ContractNLI** (`CONTRACTNLI_DATA_DIR`, default `D:\argus-data\contract-nli\extracted\contract-nli`)
+- Dataset: **ContractNLI** (`CONTRACTNLI_DATA_DIR`, pointing to the extracted ContractNLI dataset directory containing `dev.json` and `test.json`)
 - Retrieval: `top_k=2`, `alpha=0.5`, `hops=1`, `passages_per_hop=2`, `token_budget=4000` (`cl100k_base`)
-- LLM: `openai/gpt-oss-20b`, `temperature=0.0`, `seed=42`, `LLM_REASONING_EFFORT=low`
+- LLM: `openai/gpt-oss-120b`, `temperature=0.0`, `seed=42`, `LLM_REASONING_EFFORT=low`
 - Prompt: Single shared `core/answer/prompt.py` template with `["Entailment", "Contradiction", "NotMentioned"]`
 
 ## Reproduce From a Fresh Clone (`$0` Cache Replay)
@@ -30,24 +30,22 @@ Self-contained evaluation harness comparing flat RAG baselines against HydraDB +
    make -C benchmark setup-db
    make -C benchmark graph-dev
    ```
-3. Run cached evaluation (`$0` API cost — reads `benchmark/cache/llm/*.jsonl` using exact `(model_id, disable_thinking, reasoning_effort, prompt)` SHA-256 keys):
+3. Run cached evaluation at `$0` API cost (reads `benchmark/cache/llm/*.jsonl` using exact `(model_id, disable_thinking, reasoning_effort, prompt)` SHA-256 keys):
    ```bash
-   # Replay all 5 systems + compute stats
-   make -C benchmark eval SPLIT=dev200
-   # Or replay the committed 30-question slice
-   .venv/Scripts/python.exe -m benchmark.contract_nli --eval --split dev200 --limit 30 --system hybrid
-   .venv/Scripts/python.exe -m benchmark.contract_nli --eval --split dev200 --limit 30 --system graph_off
-   .venv/Scripts/python.exe -m benchmark.contract_nli --eval --split dev200 --limit 30 --system ours
-   .venv/Scripts/python.exe -m benchmark.stats --split dev200_n30
+   # From the repository root (replays all 5 systems on dev50 + computes stats):
+   make eval
+   # Or specify a split / run from benchmark/:
+   make -C benchmark eval SPLIT=dev50
    ```
 4. Verify zero drift between `benchmark/results/*.json` and `README.md`:
    ```bash
-   make -C benchmark verify SPLIT=dev200 LIMIT=30
+   make verify
+   # Or: make -C benchmark verify SPLIT=dev50
    ```
 
 To bypass the LLM cache and hit a live OpenAI-compatible endpoint configured in `.env`, pass `LIVE=1`:
 ```bash
-make -C benchmark eval SPLIT=dev200 LIVE=1
+make eval LIVE=1
 ```
 
 ## Statistical Rigor & Anti-Tampering Guards

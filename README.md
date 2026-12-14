@@ -25,13 +25,13 @@ See [benchmark/README.md](benchmark/README.md) for reproduction from a fresh clo
 ## Architecture
 
 ```text
-Agreement (.txt / EDGAR HTML)
+Agreement (.pdf / .txt / EDGAR HTML)
    └─► core/parser/      Generic section, clause, "Term" means, & Section cross-ref parser ($0 LLM cost)
          ├─► core/graph/     SelfGraph extraction + HydraDB 0.5.0 (:Entity / :RELATES, indexed id seeks)
          ├─► core/retrieve/  Hybrid (BM25 + minishlab/potion-base-8M ONNX) + anchored HydraDB 1-hop walks
          ├─► core/answer/    Unified prompt template + OpenAI-compatible CachedLLMClient (JSONL audit log)
          ├─► benchmark/      ContractNLI (and legacy MAUD) harness, stats, leak guard, test_lock, verify
-         └─► app/            FastAPI API + UI (Clause Report, Ask, Upload, Definition Explorer, /api/verify)
+         └─► app/ + frontend/ FastAPI API + 3-page Next.js workspace (/, /playground/, /benchmark/)
 ```
 
 ## Course Changes & Pre-registration Transparency
@@ -42,45 +42,50 @@ Agreement (.txt / EDGAR HTML)
 
 ## Product & 512 MB Container Deployment
 
-The FastAPI server (`app/main.py`) runs in a single container (`deploy/Dockerfile`) alongside HydraDB `0.5.0` (`graph-node`), pre-seeded with public ContractNLI dev NDAs (`app/bundled_samples.json`):
+The 3-page Next.js product (`/`, `/playground/`, `/benchmark/`) and FastAPI server (`app/main.py`) run in a single multi-stage container (`deploy/Dockerfile`) alongside HydraDB `0.5.0` (`graph-node`), pre-seeded with public ContractNLI dev NDAs (`app/bundled_samples.json`):
 
-1. **Clause Report**: 17-point NDA checklist with `Entailment` / `Contradiction` / `NotMentioned` verdicts, expandable HydraDB walk paths (`Clause -> USES_TERM -> Term -> DEFINED_BY -> Clause`), and `$0` cache replay or live evaluation.
-2. **Ask a Question**: Free-text questions over any loaded or uploaded agreement, citing `[source_id]` passages (`$0` extractive fallback when `live=false` or no `LLM_API_KEY` is configured).
-3. **Upload Agreement**: Paste plain text/EDGAR HTML or upload `.txt`/`.html` (up to `512 KB`), serialized through a single-upload ingest lock into HydraDB.
-4. **Definition Explorer & Live Parity**: Browse extracted `DefinedTerm` usages across clauses, inspect committed benchmark wins and misses, and run `GET /api/verify` to compare live HydraDB retrieval passage IDs against recorded benchmark outputs.
+1. **Clause Report**: 17-point NDA checklist with `Entailment` / `Contradiction` / `NotMentioned` verdicts, progressive live scoring, expandable HydraDB walk paths (`Clause -> USES_TERM -> Term -> DEFINED_BY -> Clause`), and `$0` cache replay or live evaluation.
+2. **Ask a Question & Vector vs. Argus Compare**: Free-text questions over any loaded or uploaded agreement, citing `[source_id]` passages (`$0` extractive fallback when `live=false` or no `LLM_API_KEY` is configured), plus side-by-side **Vector RAG vs. Argus** delta showing which extra clauses HydraDB surfaced.
+3. **Upload Agreement**: Upload text-layer `.pdf` (via `pypdf`, up to `2 MB`), `.txt`, or EDGAR `.html` (up to `512 KB`), or paste raw text, serialized through a single-upload ingest lock into HydraDB.
+4. **Full Contract Reader, Definition Explorer & Live Parity**: Click any citation to read it in the full contract view, browse extracted `DefinedTerm` usages across clauses, inspect committed benchmark results, and run `GET /api/verify` to verify live HydraDB retrieval parity.
 
 ### Local Quickstart
 
 ```bash
 uv sync --extra dev
-.venv/Scripts/pytest.exe -v          # Windows (or pytest -v on Linux/macOS)
+make test                            # Unit & API tests (pytest)
+make eval                            # Re-run all 5 benchmark systems from cache ($0 API cost)
+make verify                          # Verify zero drift between benchmark JSON and README.md
 make demo                            # Builds and runs the 512 MB HydraDB+FastAPI container on :8080
 ```
 
-Measured locally with `docker stats --no-stream` under `--memory=512m --cpus=1`: **`194.1 MiB / 512 MiB` (`37.91%`), `0.89%` CPU** with 5 pre-loaded agreements plus a live uploaded NDA.
+Measured locally with `docker stats --no-stream` under `--memory=512m --cpus=1` with the full Next.js static export + FastAPI + HydraDB: **`201.2 MiB / 512 MiB` (`39.29%`), `1.24%` CPU** across 5 pre-loaded agreements plus live queries and reports.
 
 ### Render Blueprint Deployment
 
 - [render.yaml](render.yaml) configures a free Docker web service (`healthCheckPath: /healthz`, `ARGUS_NAMESPACE=argus-cnli`, `ARGUS_DAILY_SPEND_CAP_USD=2.0`). Set `LLM_API_KEY` in the Render dashboard when creating the Blueprint.
 - First load on Render's free tier may take ~45–60 seconds while HydraDB initializes if the service has slept. Setting GitHub repository variable `RENDER_DEMO_URL` activates [.github/workflows/keep-awake.yml](.github/workflows/keep-awake.yml) (`*/10 * * * *`).
 
-## Go-to-Market & Business Case (Hypotheses)
+## Go-to-Market & Business Case
 
-Target buyers for contract review where defined-term and cross-reference provenance matter:
+Full commercial plan, pricing anchors, competitive positioning, and 30-day pilot roadmap: **[docs/GO_TO_MARKET.md](docs/GO_TO_MARKET.md)**.
+
+Argus enters through **third-party NDA triage** (17-point checklist + custom Q&A with clickable clause paths) and expands on the exact same `core/` graph pipeline to **M&A deal-point review** and **Firm Knowledge Management**:
 
 | Segment | Current Workflow | Argus Value Proposition |
 | --- | --- | --- |
-| M&A Associates (Law Firms) | Manual first-pass read of new NDAs and merger drafts | Instant 17-point (or custom checklist) scan with clause paths and cited source text |
-| Firm Knowledge Management | Manual curation of internal precedent databases | Automated clause/definition indexing into a queryable knowledge graph |
-| Corporate Development & In-House Legal | Comparing counterparty paper against fallback positions | Interactive Q&A and cross-reference traversal in seconds |
-| Deal-Terms Data Providers | Analyst coding of market agreements | High-recall clause extraction for human verification |
+| In-House Legal & Corp Dev | Triage counterparty NDAs manually before commercial or M&A talks | 2-minute 17-point scan with clickable clause paths and exact sources |
+| M&A Associates (Law Firms) | Manual first-pass read of new NDAs and merger drafts (`$400–$800+/hr`) | Partner sign-off in clicks without missing linked definitions or carve-outs |
+| Firm Knowledge Management | Manual curation of internal precedent databases | `$0`-LLM-cost structural indexing into a queryable HydraDB graph |
+| CLM & Deal-Terms Data Providers | Analyst coding of market agreements | High-recall automated extraction (`source_id`-cited) for human review |
 
-**Pricing hypotheses to validate post-hackathon** (not yet tested with paying customers): per-seat monthly SaaS for legal teams, or per-agreement metered API pricing for data providers.
+- **Measured unit economics:** `$0.00` graph construction & local ONNX embeddings; **`$0.000124 / question`** (`~$0.0021` per 17-point NDA review on `openai/gpt-oss-120b`); **`201.2 MiB` total RAM** with zero GPU required, enabling zero-egress VPC deployment for confidential agreements.
+- **Pricing hypotheses to validate post-hackathon** (not yet tested with paying customers): `$149–$299/seat/mo` SaaS for legal teams, annual private VPC licenses for law firms, and metered per-agreement API pricing (`$0.50–$2.00/agreement`) for CLM/data providers.
 
 ## Limitations
 
-- **Evaluation scope**: Primary committed 5-system summary covers the balanced `dev50` slice (`n=50`, `openai/gpt-oss-120b`); an earlier `dev200_n30` slice (`n=30`, `openai/gpt-oss-20b`, 3 systems) is also preserved in `benchmark/results/`. Under Groq free tier's 200k tokens/day cap per model, running all 5 systems on the full 2,091-example `test` split (`test.json` remains untouched) requires a higher-limit API tier.
-- **Document formats**: Supports plain text and EDGAR HTML; scanned PDFs requiring OCR are out of scope.
+- **Evaluation scope**: Primary committed 5-system summary covers the balanced `dev50` slice (`n=50`, `openai/gpt-oss-120b`), while held-out `test50` runs are finalized; an earlier `dev200_n30` slice (`n=30`, `openai/gpt-oss-20b`, 3 systems) is also preserved in `benchmark/results/`. Under Groq free tier's 200k tokens/day cap per model, running all 5 systems on the full 2,091-example `test` split requires a higher-limit API tier.
+- **Document formats**: Supports text-layer `.pdf` (`pypdf`), plain `.txt`, and EDGAR `.html`; scanned image-only PDFs requiring OCR are out of scope.
 - **Public demo confidentiality**: Do **not** upload confidential agreements to the hosted demo; third-party free-tier inference providers may log API requests under their terms.
 - **Render free-tier disk**: Container restarts wipe `/tmp/hydradb/store`, so uploaded agreements are ephemeral while the bundled library reloads on boot.
 

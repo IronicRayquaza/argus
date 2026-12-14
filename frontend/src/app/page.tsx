@@ -178,6 +178,74 @@ export default function HomePage() {
         {/* Section 4: Benchmark Results */}
         <BenchmarkSection />
 
+        {/* Section 4b: Who uses Argus (Go-to-Market) */}
+        <section className="section-gap page-gutter">
+          <div className="grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-12 lg:grid-cols-12 lg:items-end">
+            <div className="lg:col-span-6">
+              <h2 className="type-section-heading text-[var(--ink)]">
+                Built for teams who sign off on contracts.
+              </h2>
+            </div>
+
+            <div className="lg:col-span-5 lg:col-start-8 lg:text-right">
+              <p className="type-lead max-w-[44ch] text-[var(--ink-muted)] lg:ml-auto">
+                Every answer links straight to the clause and definition, so review takes minutes
+                instead of a full re-read.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-8 divide-y divide-[var(--rule)] border-y border-[var(--rule)]">
+            <div className="grid grid-cols-1 gap-3 py-5 lg:grid-cols-12 lg:items-baseline">
+              <div className="lg:col-span-5">
+                <p className="type-row-label text-[var(--ink)]">In-house legal &amp; corp dev</p>
+              </div>
+              <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
+                <p className="type-body text-[var(--ink-muted)]">
+                  Triage incoming NDAs in minutes with a 17-point risk checklist and clickable
+                  proof.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 py-5 lg:grid-cols-12 lg:items-baseline">
+              <div className="lg:col-span-5">
+                <p className="type-row-label text-[var(--ink)]">M&amp;A associates</p>
+              </div>
+              <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
+                <p className="type-body text-[var(--ink-muted)]">
+                  Catch linked definitions and carve-outs before partner sign-off without
+                  re-reading full drafts.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 py-5 lg:grid-cols-12 lg:items-baseline">
+              <div className="lg:col-span-5">
+                <p className="type-row-label text-[var(--ink)]">Private cloud ready</p>
+              </div>
+              <div className="lg:col-span-6 lg:col-start-7 lg:text-right">
+                <p className="type-body text-[var(--ink-muted)]">
+                  Runs in 201 MB with no GPU — deploy inside a firm&apos;s own VPC at ~$0.002 per
+                  NDA.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-5 flex justify-end">
+            <a
+              href={SITE_LINKS.goToMarket}
+              target="_blank"
+              rel="noreferrer"
+              className="text-link-quiet"
+            >
+              <span>Read the go-to-market plan</span>
+              <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+            </a>
+          </div>
+        </section>
+
         {/* Section 5: Lightweight single-server deploy */}
         <section className="section-gap page-gutter">
           <div className="grid grid-cols-1 gap-8 border-t border-[var(--rule)] pt-12 lg:grid-cols-12 lg:items-end">
