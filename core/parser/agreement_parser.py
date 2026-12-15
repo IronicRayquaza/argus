@@ -344,6 +344,11 @@ def _segment_sections(
         for m in pattern.finditer(text):
             num = m.group("num")
             rest = m.group("rest")
+            # A wrapped line can start with a year or ZIP code ("...December 31,\n2026. The...").
+            # Past 99, only accept a number that continues the numbering.
+            previous = raw_headers[-1][1] if raw_headers else ""
+            if len(num) > 2 and previous != str(int(num) - 1):
+                continue
             abs_start = m.start() + (len(m.group(0)) - len(m.group(0).lstrip()))
             if (
                 _is_valid_section_header(text, num, rest, abs_start)
